@@ -1,0 +1,272 @@
+// Canonical documentation catalog: an exact snapshot resolution and one bounded
+// recursive Git tree read. Pure normalization; transport is supplied by the
+// caller.
+
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+repository: "guillermomolina/protos"
+github: "https://github.com/guillermomolina/protos"
+api: "https://api.github.com/repos/guillermomolina/protos"
+
+commitEndpoint: api + "/commits/main"
+
+families: [
+    {
+        name: "spec"
+        root: "spec"
+        extensions: [".md"]
+        label: "Specification"
+    },
+    {
+        name: "guide"
+        root: "docs/guide"
+        extensions: [".md"]
+        label: "Guides"
+    },
+    {
+        name: "tutorials"
+        root: "protos/tutorials"
+        extensions: [".md", ".protos"]
+        label: "Tutorials"
+    },
+    {
+        name: "examples"
+        root: "protos/examples"
+        extensions: [".md", ".protos"]
+        label: "Examples"
+    },
+    {
+        name: "library"
+        root: "protos/lib"
+        extensions: [".md", ".protos"]
+        label: "Standard Library Source"
+    }
+]
+
+family: (name) => {
+    found: null
+    families.each((candidate) => { if(candidate.name == name) { found = candidate } })
+    found
+}
+
+// Family-relative path with the preserved grammar -> repository path or null.
+canonicalPath: (familyName, relative) => {
+    selected: family(familyName)
+    if(selected == null || relative == null) { ^null }
+    if(relative.size() == 0 || relative.size() > Config.catalog.maxRelativePathCharacters) { ^null }
+    if(Text.startsWith(relative, "/") || Text.endsWith(relative, "/")) { ^null }
+    segments: Text.split(relative, "/")
+    if(segments.size() > Config.catalog.maxPathSegments) { ^null }
+    valid: true
+    segments.each((segment) => { if(!Http.isSegment(segment)) { valid = false } })
+    if(!valid) { ^null }
+    extension: false
+    selected.extensions.each((suffix) => { if(Text.endsWith(relative, suffix)) { extension = true } })
+    if(!extension) { ^null }
+    selected.root + "/" + relative
+}
+
+// Owning family and relative path of an exact repository path, or null.
+classify: (path) => {
+    result: null
+    if(path == null) { ^null }
+    families.each((candidate) => {
+        prefix: candidate.root + "/"
+        if(result == null && Text.startsWith(path, prefix)) {
+            relative: Text.slice(path, prefix.size(), path.size())
+            if(canonicalPath(candidate.name, relative) == path) {
+                result = {
+                    family: candidate.name
+                    relative: relative
+                }
+            }
+        }
+    })
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+
+normalizeCommit: (node) => {
+    revision: Json.stringField(node, "sha")
+    treeSha: Json.stringField(Json.field(Json.field(node, "commit"), "tree"), "sha")
+    htmlUrl: Json.stringField(node, "html_url")
+    if(!Http.isLowerHex(revision, 40) || !Http.isLowerHex(treeSha, 40)) { ^null }
+    if(htmlUrl != github + "/commit/" + revision) { ^null }
+    {
+        schemaVersion: 1
+        repository: repository
+        kind: "development"
+        ref: "main"
+        revision: revision
+        treeSha: treeSha
+        sourceUrl: github + "/tree/" + revision
+    }
+}
+
+treeEndpoint: (treeSha) => {
+    if(!Http.isLowerHex(treeSha, 40)) { ^null }
+    api + "/git/trees/" + treeSha + "?recursive=1"
+}
+
+// ---------------------------------------------------------------------------
+// Recursive tree admission -> { ok: true, catalog } or { ok: false, reason }.
+
+refuse: (reason) => {
+    {
+        ok: false
+        reason: reason
+    }
+}
+
+admitItem: (item, seen, entries) => {
+    path: Json.stringField(item, "path")
+    type: Json.stringField(item, "type")
+    mode: Json.stringField(item, "mode")
+    if(path == null || type == null || mode == null) { ^"tree-structure" }
+    if(seen.containsKey(path)) { ^"tree-duplicate" }
+    seen[path] = true
+    location: classify(path)
+    // Regular blobs only: symlinks (120000) and submodules (160000) never
+    // become document sources.
+    if(location == null || type != "blob" || (mode != "100644" && mode != "100755")) { ^null }
+    sha: Json.stringField(item, "sha")
+    size: Json.integerField(item, "size", 0, 9007199254740991)
+    if(!Http.isLowerHex(sha, 40)) { ^"tree-blob-identity" }
+    if(size == null) { ^"tree-size" }
+    if(size > Config.documents.maxSourceBytes) { ^null }
+    Acc.append(entries, {
+        family: location.family
+        path: path
+        relative: location.relative
+        type: "blob"
+        blobSha: sha
+        size: size
+    })
+    if(Acc.size(entries) > Config.catalog.maxDocuments) { ^"catalog-over-limit" }
+    null
+}
+
+admitTree: (snapshot, bodyBytes) => {
+    if(bodyBytes == null || bodyBytes.size() > Config.catalog.maxTreeResponseBytes) { ^refuse("tree-too-large") }
+    node: Json.parseBytes(bodyBytes, Config.catalog.maxTreeResponseBytes)
+    if(node == null) { ^refuse("tree-json") }
+    if(Json.stringField(node, "sha") != snapshot.treeSha) { ^refuse("tree-identity") }
+    if(Json.booleanField(node, "truncated") != false) { ^refuse("tree-truncated") }
+    items: Json.itemsField(node, "tree")
+    if(items == null) { ^refuse("tree-structure") }
+    if(items.size() > Config.catalog.maxTreeEntries) { ^refuse("tree-entries") }
+
+    entries: Acc.create()
+    seen: Map()
+    failure: null
+    index: 0
+    while(failure == null && index < items.size()) {
+        failure = admitItem(items[index], seen, entries)
+        index = index + 1
+    }
+    if(failure != null) { ^refuse(failure) }
+    admitted: Acc.finish(entries)
+    if(admitted.size() == 0) { ^refuse("catalog-empty") }
+    {
+        ok: true
+        catalog: {
+            schemaVersion: 1
+            kind: "canonical-document-catalog"
+            repository: repository
+            revision: snapshot.revision
+            treeSha: snapshot.treeSha
+            entries: Arrays.sort(admitted, (left, right) => { Text.compare(left.path, right.path) < 0 })
+        }
+    }
+}
+
+entryFor: (catalog, path) => {
+    found: null
+    count: 0
+    catalog.entries.each((entry) => {
+        if(entry.path == path) {
+            found = entry
+            count = count + 1
+        }
+    })
+    if(count != 1) { ^null }
+    found
+}
+
+entriesUnder: (catalog, directory) => {
+    prefix: directory + "/"
+    Arrays.filter(catalog.entries, (entry) => { Text.startsWith(entry.path, prefix) })
+}
+
+// Public navigation policy (distinct from source admission).
+excludedFromNavigation: [
+    "spec/AGENTS.md",
+    "spec/PROTOS_SPEC_CHANGELOG.md"
+]
+
+isPublicNavigation: (entry) => {
+    !Arrays.contains(excludedFromNavigation, entry.path) && !Text.endsWith(entry.path, "/AGENTS.md")
+}
+
+// ---------------------------------------------------------------------------
+// Public JSON projections (preserved API contracts)
+
+snapshotNode: (snapshot) => {
+    if(snapshot == null) { ^Json.nul() }
+    Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("repository", Json.str(snapshot.repository)),
+        Array("kind", Json.str(snapshot.kind)),
+        Array("ref", Json.str(snapshot.ref)),
+        Array("revision", Json.str(snapshot.revision)),
+        Array("treeSha", Json.str(snapshot.treeSha)),
+        Array("sourceUrl", Json.str(snapshot.sourceUrl))
+    ))
+}
+
+catalogNode: (catalog) => {
+    if(catalog == null) { ^Json.nul() }
+    nodes: Arrays.map(catalog.entries, (entry) => {
+        Json.obj(Array(
+            Array("family", Json.str(entry.family)),
+            Array("path", Json.str(entry.path)),
+            Array("type", Json.str("blob")),
+            Array("blobSha", Json.str(entry.blobSha)),
+            Array("size", Json.int(entry.size))
+        ))
+    })
+    Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("canonical-document-catalog")),
+        Array("repository", Json.str(catalog.repository)),
+        Array("revision", Json.str(catalog.revision)),
+        Array("treeSha", Json.str(catalog.treeSha)),
+        Array("entries", Json.arr(nodes))
+    ))
+}
+
+developmentEnvelope: (state, snapshot) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("documentation-snapshot")),
+        Array("state", Json.str(state)),
+        Array("snapshot", snapshotNode(snapshot))
+    )))
+}
+
+catalogEnvelope: (state, snapshot, catalog) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("documentation-catalog")),
+        Array("state", Json.str(state)),
+        Array("snapshot", snapshotNode(snapshot)),
+        Array("catalog", catalogNode(catalog))
+    )))
+}

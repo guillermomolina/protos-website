@@ -1,0 +1,301 @@
+// The only owner of outbound HTTP requests in the application
+//
+// Instantiated once by the RootActor with its Network, Resolver, Timing and
+// Clock capabilities and explicit DER trust anchors. Every URL is built by a
+// website module from fixed prefixes and validated identities.
+//
+// Coordination:
+//   - at most `concurrentOperations` admitted exchanges, each counted until
+//     its own Future reaches a terminal outcome;
+//   - at most `restRequestsPerWindow` GitHub REST requests per rolling hour;
+//   - Retry-After and exhausted rate-limit resets block REST work for a
+//     bounded delay; no retry queue exists;
+//   - observation uses timing.observeUntil, which answers the exact response,
+//     signals the source Error, or signals DeadlineExceeded. Observation never
+//     cancels the source: on expiry the exchange is explicitly cancelled and
+//     handed to a separate RootActor retirement turn.
+
+UrlClient: import("std:http/url_client").UrlClient
+Trust: import("std:tls/client").Trust
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Text: import("./Text.protos")
+
+restPrefix: "https://api.github.com/repos/guillermomolina/protos/"
+
+allowedPrefixes: [
+    restPrefix,
+    "https://raw.githubusercontent.com/guillermomolina/protos/",
+    "https://raw.githubusercontent.com/guillermomolina/protos-website/main/protos-d064-publications.json",
+    "https://github.com/guillermomolina/protos/discussions/categories/announcements.atom",
+    "https://ghcr.io/token?scope=repository%3Aguillermomolina%2Fprotos-stdlib-documentation%3Apull&service=ghcr.io",
+    "https://ghcr.io/v2/guillermomolina/protos-stdlib-documentation/",
+    "https://pkg-containers.githubusercontent.com/"
+]
+
+allowedUrl: (url) => {
+    if(url == null || url.size() > 8192) { ^false }
+    if(!Http.isPrintableAsciiWithout(url, Array(92, 35))) { ^false }
+    admitted: false
+    allowedPrefixes.each((prefix) => { if(Text.startsWith(url, prefix)) { admitted = true } })
+    admitted
+}
+
+isRest: (url) => { Text.startsWith(url, restPrefix) }
+
+// ---------------------------------------------------------------------------
+// Calendar arithmetic (days from civil date, years 0..9999 only).
+
+daysFromCivil: (year, month, day) => {
+    y: if(month <= 2) { year - 1 } else { year }
+    era: y.div(400)
+    yoe: y - era * 400
+    mp: if(month > 2) { month - 3 } else { month + 9 }
+    doy: (153 * mp + 2).div(5) + day - 1
+    doe: yoe * 365 + yoe.div(4) - yoe.div(100) + doy
+    era * 146097 + doe - 719468
+}
+
+monthNames: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+digitsValue: (text) => { Text.parseUnsignedDecimal(text, 999999999999) }
+
+// IMF-fixdate ("Sun, 06 Nov 1994 08:49:37 GMT") to epoch seconds, or null.
+httpDateSeconds: (text) => {
+    parts: Text.split(text, " ")
+    if(parts.size() != 6 || parts[5] != "GMT" || parts[0].size() != 4) { ^null }
+    day: digitsValue(parts[1])
+    year: digitsValue(parts[3])
+    month: 0
+    index: 0
+    while(index < 12) {
+        if(monthNames[index] == parts[2]) { month = index + 1 }
+        index = index + 1
+    }
+    clock: Text.split(parts[4], ":")
+    if(day == null || year == null || month == 0 || clock.size() != 3) { ^null }
+    hour: digitsValue(clock[0])
+    minute: digitsValue(clock[1])
+    second: digitsValue(clock[2])
+    if(hour == null || minute == null || second == null || year > 9999) { ^null }
+    if(day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) { ^null }
+    daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+}
+
+responseHeader: (response, name) => { Http.headerValue(response.headers, name) }
+
+// ---------------------------------------------------------------------------
+// Coordinator
+
+make: (network, resolver, timing, clock, certificates) => {
+    makeCoordinator(
+        network,
+        resolver,
+        timing,
+        clock,
+        Trust.anchors(certificates),
+        (id) => { Actor.current().send("retireExchange", id) }
+    )
+}
+
+makeCoordinator: (network, resolver, timing, clock, trustDescriptor, scheduleRetirement) => {
+    {
+        network: network
+        resolver: resolver
+        timing: timing
+        clock: clock
+        trust: trustDescriptor
+
+        active: 0
+        retiring: 0
+        nextExchange: 0
+        pendingRetirement: Map()
+        restTimes: Array()
+        blockedUntil: 0
+
+        // The one outbound exchange primitive. Unit tests replace this slot
+        // on a test-created coordinator; production never reconfigures it.
+        requestOne: (url, request, limits) => {
+            UrlClient.requestOne(
+                url,
+                request,
+                limits,
+                network: this.network,
+                resolver: this.resolver,
+                trust: this.trust
+            )
+        }
+
+        now: () => { this.timing.monotonicNanoseconds() }
+
+        // Wall-clock seconds, only for absolute upstream reset dates.
+        wallSeconds: () => { this.clock.epochNanoseconds().div(1000000000) }
+
+        restUsage: (now) => {
+            windowStart: now - Config.outbound.restWindowNanoseconds
+            this.restTimes = Arrays.filter(this.restTimes, (time) => { time > windowStart })
+            this.restTimes.size()
+        }
+
+        snapshot: () => {
+            now: this.now()
+            {
+                active: this.active
+                retiring: this.retiring
+                restUsed: this.restUsage(now)
+                restLimit: Config.outbound.restRequestsPerWindow
+                blockedNanoseconds: if(this.blockedUntil > now) { this.blockedUntil - now } else { 0 }
+            }
+        }
+
+        noteRateLimit: (response, now) => {
+            delay: null
+            retry: responseHeader(response, "Retry-After")
+            if(retry != null) {
+                seconds: digitsValue(Text.trimAscii(retry))
+                if(seconds != null) {
+                    delay = seconds * 1000000000
+                } else {
+                    absolute: httpDateSeconds(Text.trimAscii(retry))
+                    if(absolute != null) { delay = (absolute - this.wallSeconds()) * 1000000000 }
+                }
+            }
+            remaining: responseHeader(response, "X-RateLimit-Remaining")
+            reset: responseHeader(response, "X-RateLimit-Reset")
+            if(remaining != null && Text.trimAscii(remaining) == "0" && reset != null) {
+                resetSeconds: digitsValue(Text.trimAscii(reset))
+                if(resetSeconds != null) {
+                    candidate: (resetSeconds - this.wallSeconds()) * 1000000000
+                    if(delay == null || candidate > delay) { delay = candidate }
+                }
+            }
+            if(delay != null && delay > 0) {
+                if(delay > Config.backoff.maxUpstreamDelayNanoseconds) {
+                    delay = Config.backoff.maxUpstreamDelayNanoseconds
+                }
+                until: now + delay
+                if(until > this.blockedUntil) { this.blockedUntil = until }
+            }
+            null
+        }
+
+        refused: (reason) => {
+            {
+                ok: false
+                reason: reason
+            }
+        }
+
+        // GET one fixed upstream URL. Answers
+        //   { ok: true, status, headers, body } or { ok: false, reason }.
+        get: (url, headers, maximumBytes) => {
+            if(!allowedUrl(url)) { ^this.refused("forbidden-url") }
+            now: this.now()
+            rest: isRest(url)
+            if(rest && now < this.blockedUntil) { ^this.refused("rate-limited") }
+            if(rest && this.restUsage(now) >= Config.outbound.restRequestsPerWindow) { ^this.refused("budget") }
+            if(this.active >= Config.outbound.concurrentOperations) { ^this.refused("saturated") }
+
+            requestHeaders: Arrays.concat(Array(
+                Http.header("User-Agent", Config.outbound.userAgent),
+                Http.header("Accept-Encoding", "identity")
+            ), headers)
+
+            future: Error.handle(() => {
+                this.requestOne(url, {
+                    method: "GET"
+                    headers: requestHeaders
+                    body: null
+                }, {
+                    maxStatusLineBytes: Config.outbound.maxStatusLineBytes
+                    maxHeaderBytes: Config.outbound.maxHeaderBytes
+                    maxHeaderFields: Config.outbound.maxHeaderFields
+                    maxResponseBodyBytes: maximumBytes
+                })
+            }, (error) => { null })
+            // No exchange was created: nothing to own or release.
+            if(future == null) { ^this.refused("transport") }
+
+            // From here exactly one owner is responsible for this exchange.
+            this.active = this.active + 1
+            if(rest) { this.restTimes = Arrays.append(this.restTimes, now) }
+            deadline: now + Config.outbound.observationDeadlineNanoseconds
+            observed: null
+            (() => {
+                observed = Error.handle(() => {
+                    DeadlineExceeded.handle(() => {
+                        response: this.timing.observeUntil(future, deadline).value()
+                        {
+                            kind: "response"
+                            response: response
+                        }
+                    }, (error) => {
+                        {
+                            kind: "deadline"
+                        }
+                    })
+                }, (error) => {
+                    {
+                        kind: "failed"
+                        error: error
+                    }
+                })
+            }).ensure(() => {
+                if(observed != null && observed.kind == "response") {
+                    // The exchange reached its terminal outcome: release once.
+                    this.active = this.active - 1
+                } else {
+                    // Deadline, observation failure, or cancellation of this
+                    // caller: cancel the owned exchange and keep it counted
+                    // until its original Future settles.
+                    Error.handle(() => { future.cancel() }, (error) => { null })
+                    this.retire(future)
+                }
+            })
+
+            if(observed.kind == "deadline") { ^this.refused("deadline") }
+            if(observed.kind == "failed") { ^this.refused("transport") }
+
+            response: observed.response
+            encoding: responseHeader(response, "Content-Encoding")
+            if(encoding != null && Text.lowerAscii(Text.trimAscii(encoding)) != "identity") {
+                ^this.refused("encoding")
+            }
+            if(rest) { this.noteRateLimit(response, this.now()) }
+            {
+                ok: true
+                status: response.status
+                headers: response.headers
+                body: response.body
+            }
+        }
+
+        retire: (future) => {
+            this.nextExchange = this.nextExchange + 1
+            id: this.nextExchange
+            this.pendingRetirement[id] = future
+            this.retiring = this.retiring + 1
+            scheduleRetirement(id)
+            null
+        }
+
+        // Separate RootActor turn. The slot is released only after the
+        // original Future reaches its terminal outcome; a stalled exchange
+        // stays counted and is reported by health().
+        awaitRetirement: (id) => {
+            if(!this.pendingRetirement.containsKey(id)) { ^null }
+            future: this.pendingRetirement[id]
+            // Terminal outcome (value or Error) is the retirement boundary.
+            // If this turn is itself interrupted first, the record stays
+            // pending and the slot stays counted.
+            Error.handle(() => { future.value() }, (error) => { null })
+            if(this.pendingRetirement.containsKey(id)) {
+                this.pendingRetirement.remove(id)
+                this.retiring = this.retiring - 1
+                this.active = this.active - 1
+            }
+            null
+        }
+    }
+}

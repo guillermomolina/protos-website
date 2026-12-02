@@ -1,0 +1,183 @@
+// Fixed asset registry and prepared-data loading
+//
+// The RootActor's Filesystem grant is confined to the prepared data directory
+// (scripts/prepare-assets.py). Only the trusted registry below becomes
+// filesystem Paths, built component by component; an HTTP request path is
+// never translated into a filesystem path. Every file is checked against the
+// preparation inventory (size and SHA-256) before admission. Certificates,
+// the inventory, shell segments and editorial sources are never served.
+
+Files: import("std:io/files")
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Json: import("./Json.protos")
+Http: import("./Http.protos")
+Text: import("./Text.protos")
+
+// Public URL path -> prepared file components and exact MIME type.
+publicAssets: [
+    ["/apple-touch-icon.png", ["public", "apple-touch-icon.png"], "image/png"],
+    ["/favicon-16x16.png", ["public", "favicon-16x16.png"], "image/png"],
+    ["/favicon-32x32.png", ["public", "favicon-32x32.png"], "image/png"],
+    ["/favicon.ico", ["public", "favicon.ico"], "image/x-icon"],
+    ["/icon-192x192.png", ["public", "icon-192x192.png"], "image/png"],
+    ["/icon-512x512.png", ["public", "icon-512x512.png"], "image/png"],
+    ["/site.webmanifest", ["public", "site.webmanifest"], "application/manifest+json"],
+    ["/protos-branding/protos-banner.png", ["public", "protos-branding", "protos-banner.png"], "image/png"],
+    ["/protos-branding/protos-logo-blue.png", ["public", "protos-branding", "protos-logo-blue.png"], "image/png"],
+    ["/protos-branding/protos-logo.png", ["public", "protos-branding", "protos-logo.png"], "image/png"],
+    ["/protos-branding/protos-symbol.png", ["public", "protos-branding", "protos-symbol.png"], "image/png"],
+    ["/assets/site.css", ["public", "assets", "site.css"], "text/css; charset=utf-8"],
+    ["/assets/highlight.css", ["public", "assets", "highlight.css"], "text/css; charset=utf-8"],
+    ["/assets/site.js", ["public", "assets", "site.js"], "text/javascript; charset=utf-8"]
+]
+
+shellFiles: [
+    ["headStart", ["shell", "head-start.html"]],
+    ["headEnd", ["shell", "head-end.html"]],
+    ["bodyStart", ["shell", "body-start.html"]],
+    ["bodyEnd", ["shell", "body-end.html"]]
+]
+
+changelog: (range) => {
+    Array("content", "reference", "language", "changelog", "protos-spec-changelog-" + range, "index.md")
+}
+
+contentFiles: [
+    ["learn", ["content", "learn", "index.md"]],
+    ["learn/getting-started", ["content", "learn", "getting-started", "index.md"]],
+    ["learn/guide", ["content", "learn", "guide", "index.md"]],
+    ["learn/tutorials", ["content", "learn", "tutorials", "index.md"]],
+    ["learn/examples", ["content", "learn", "examples", "index.md"]],
+    ["reference", ["content", "reference", "index.md"]],
+    ["reference/language", ["content", "reference", "language", "index.md"]],
+    ["reference/standard-library", ["content", "reference", "standard-library", "index.md"]],
+    ["design", ["content", "design", "index.md"]],
+    ["community", ["content", "community", "index.md"]],
+    ["changelog/0.1.041-0.1.099", changelog("0.1.041-0.1.099")],
+    ["changelog/0.1.100-0.1.199", changelog("0.1.100-0.1.199")],
+    ["changelog/0.1.200-0.1.299", changelog("0.1.200-0.1.299")],
+    ["changelog/0.1.300-0.1.399", changelog("0.1.300-0.1.399")]
+]
+
+// Relative Path from validated, application-owned components only.
+relativePath: (components) => {
+    result: Path.relative()
+    for(component in components) {
+        if(!Http.isSegment(component)) { Error { message: "invalid prepared path component" }.signal() }
+        result = result.child(component)
+    }
+    result
+}
+
+readBytes: (filesystem, components) => {
+    Error.handle(() => { Files.readAllBytes(filesystem, relativePath(components)).value() }, (error) => { null })
+}
+
+readVerified: (filesystem, inventory, components, maximum) => {
+    key: Text.join(components, "/")
+    if(!inventory.containsKey(key)) { ^null }
+    expected: inventory[key]
+    bytes: readBytes(filesystem, components)
+    if(bytes == null || bytes.size() > maximum || bytes.size() != expected.bytes) { ^null }
+    if(Text.sha256Hex(bytes) != expected.sha256) { ^null }
+    bytes
+}
+
+readVerifiedText: (filesystem, inventory, components, maximum) => {
+    bytes: readVerified(filesystem, inventory, components, maximum)
+    if(bytes == null) { null } else { Text.decodeExact(bytes) }
+}
+
+failure: (what) => {
+    {
+        ok: false
+        missing: what
+    }
+}
+
+// Answers { ok: true, assets, shell, content, certificates, listen } or
+// { ok: false, missing }.
+load: (filesystem) => {
+    root: Json.parseBytes(readBytes(filesystem, Array("inventory.json")), 1048576)
+    if(root == null || Json.stringField(root, "kind") != "protos-website-prepared-data") { ^failure("inventory.json") }
+    inventory: Map()
+    files: Json.itemsField(root, "files")
+    if(files == null) { ^failure("inventory files") }
+    files.each((item) => {
+        path: Json.stringField(item, "path")
+        size: Json.integerField(item, "bytes", 0, 4194304)
+        hash: Json.stringField(item, "sha256")
+        if(path != null && size != null && Http.isLowerHex(hash, 64)) {
+            inventory[path] = {
+                bytes: size
+                sha256: hash
+            }
+        }
+    })
+
+    missing: null
+    assets: Map()
+    publicAssets.each((entry) => {
+        bytes: readVerified(filesystem, inventory, entry[1], Config.assets.maxAssetBytes)
+        if(bytes == null) { missing = Text.join(entry[1], "/") } else {
+            assets[entry[0]] = {
+                bytes: bytes
+                contentType: entry[2]
+                etag: Http.etag(Text.sha256Hex(bytes))
+            }
+        }
+    })
+    shell: Map()
+    shellFiles.each((entry) => {
+        text: readVerifiedText(filesystem, inventory, entry[1], Config.assets.maxShellSegmentBytes)
+        if(text == null) { missing = Text.join(entry[1], "/") } else { shell[entry[0]] = text }
+    })
+    content: Map()
+    contentFiles.each((entry) => {
+        text: readVerifiedText(filesystem, inventory, entry[1], Config.assets.maxContentBytes)
+        if(text == null) { missing = Text.join(entry[1], "/") } else { content[entry[0]] = text }
+    })
+
+    // DER trust anchors recorded as `trust/<name>.der`.
+    certificates: Array()
+    aggregate: 0
+    anchors: Json.itemsField(root, "trustAnchors")
+    if(anchors == null) { anchors = Array() }
+    anchors.each((item) => {
+        path: Json.string(item)
+        parts: if(path == null) { Array() } else { Text.split(path, "/") }
+        bytes: if(parts.size() == 2 && parts[0] == "trust") { readVerified(filesystem, inventory, parts, Config.trust.maxCertificateBytes) } else { null }
+        if(bytes == null) { missing = "trust anchors" } else {
+            aggregate = aggregate + bytes.size()
+            certificates = Arrays.append(certificates, bytes)
+        }
+    })
+    if(certificates.size() == 0 || certificates.size() > Config.trust.maxCertificates || aggregate > Config.trust.maxAggregateBytes) {
+        missing = "trust anchors"
+    }
+
+    listen: Json.field(root, "listen")
+    address: Json.stringField(listen, "address")
+    port: Json.integerField(listen, "port", 1, 65535)
+    if(address == null) { address = Config.listen.address }
+    if(port == null) { port = Config.listen.port }
+
+    if(missing != null) { ^failure(missing) }
+    {
+        ok: true
+        assets: assets
+        shell: {
+            headStart: shell["headStart"]
+            headEnd: shell["headEnd"]
+            bodyStart: shell["bodyStart"]
+            bodyEnd: shell["bodyEnd"]
+        }
+        content: content
+        certificates: certificates
+        listen: {
+            address: address
+            port: port
+        }
+    }
+}

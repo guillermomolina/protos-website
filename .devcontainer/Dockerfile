@@ -1,16 +1,17 @@
-# Official Node image based on buildpack-deps with Git and Node.
-FROM docker.io/library/node:22.23.2-bookworm
+# Development container for the Protos-native website. It provides Python and
+# make for preparation scripts; the Protos Native runtime is supplied by the
+# maintainer (bind-mounted or installed with the official installer) and is
+# selected with PROTOS=...
+FROM docker.io/library/debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        make \
-        bash-completion \
+        bash-completion ca-certificates curl git make python3 unzip \
     && rm -rf /var/lib/apt/lists/*
 
-RUN node --version && npm --version && git --version
-
-RUN mkdir -p /workspaces/protos-website/node_modules \
-    && chown -R node:node /workspaces/protos-website
+RUN useradd --create-home --uid 1000 --shell /bin/bash dev \
+    && mkdir -p /workspaces/protos-website \
+    && chown -R dev:dev /workspaces/protos-website
 
 WORKDIR /workspaces/protos-website
-USER node
+USER dev

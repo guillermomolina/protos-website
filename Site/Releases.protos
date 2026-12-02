@@ -1,0 +1,154 @@
+// The latest published prerelease discovery (translation of the previous
+// github-release service). Independent from the development SNAPSHOT
+// runtime that runs this website.
+
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Upstreams: import("./Upstreams.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+endpoint: "https://api.github.com/repos/guillermomolina/protos/releases?per_page=10"
+downloadBase: "https://github.com/guillermomolina/protos/releases/download/"
+releasePage: "https://github.com/guillermomolina/protos/releases/tag/"
+
+// `vMAJOR.MINOR.PATCH`, each component 1..8 decimal digits.
+validTag: (tag) => {
+    if(tag == null || !Text.startsWith(tag, "v")) { ^false }
+    parts: Text.split(Text.slice(tag, 1, tag.size()), ".")
+    if(parts.size() != 3) { ^false }
+    ok: true
+    parts.each((part) => {
+        if(part.size() < 1 || part.size() > 8 || Text.parseUnsignedDecimal(part, null) == null) { ok = false }
+    })
+    ok
+}
+
+twoDigits: (value, start) => { Text.parseUnsignedDecimal(Text.slice(value, start, start + 2), 99) }
+
+// `YYYY-MM-DDTHH:MM:SS(.fraction)Z` -> epoch seconds, or null.
+utcSeconds: (value) => {
+    if(value == null || value.size() < 20 || value.size() > 40 || !Text.endsWith(value, "Z")) { ^null }
+    if(value[4] != "-" || value[7] != "-" || value[10] != "T" || value[13] != ":" || value[16] != ":") { ^null }
+    year: Text.parseUnsignedDecimal(Text.slice(value, 0, 4), 9999)
+    month: twoDigits(value, 5)
+    day: twoDigits(value, 8)
+    hour: twoDigits(value, 11)
+    minute: twoDigits(value, 14)
+    second: twoDigits(value, 17)
+    rest: Text.slice(value, 19, value.size() - 1)
+    if(year == null || month == null || day == null || hour == null || minute == null || second == null) { ^null }
+    if(rest.size() > 0) {
+        if(rest[0] != "." || rest.size() < 2 || Text.parseUnsignedDecimal(Text.slice(rest, 1, rest.size()), null) == null) { ^null }
+    }
+    if(month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) { ^null }
+    days: Upstreams.daysFromCivil(year, month, day)
+    nextMonth: if(month == 12) { Upstreams.daysFromCivil(year + 1, 1, 1) } else { Upstreams.daysFromCivil(year, month + 1, 1) }
+    if(days >= nextMonth) { ^null }
+    days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+requiredAsset: (release, tag, name) => {
+    expected: downloadBase + tag + "/" + name
+    match: null
+    count: 0
+    Json.itemsField(release, "assets").each((asset) => {
+        if(Json.stringField(asset, "name") == name) {
+            match = asset
+            count = count + 1
+        }
+    })
+    if(count != 1) { ^null }
+    digest: Json.stringField(match, "digest")
+    if(Json.stringField(match, "state") != "uploaded") { ^null }
+    if(Json.stringField(match, "browser_download_url") != expected) { ^null }
+    if(digest == null || !Text.startsWith(digest, "sha256:")) { ^null }
+    hash: Text.slice(digest, 7, digest.size())
+    if(!Http.isLowerHex(hash, 64)) { ^null }
+    {
+        name: name
+        url: expected
+        sha256: hash
+    }
+}
+
+normalize: (node) => {
+    releases: Json.items(node)
+    if(releases == null || releases.size() > 10) { ^null }
+    newest: null
+    invalidDate: false
+    releases.each((item) => {
+        if(Json.booleanField(item, "draft") == false && Json.booleanField(item, "prerelease") == true) {
+            seconds: utcSeconds(Json.stringField(item, "published_at"))
+            if(seconds == null) { invalidDate = true } else {
+                if(newest == null || seconds > newest.seconds) {
+                    newest = {
+                        node: item
+                        seconds: seconds
+                    }
+                }
+            }
+        }
+    })
+    if(invalidDate || newest == null) { ^null }
+    release: newest.node
+    tag: Json.stringField(release, "tag_name")
+    if(!validTag(tag)) { ^null }
+    if(Json.stringField(release, "html_url") != releasePage + tag) { ^null }
+    if(Json.itemsField(release, "assets") == null) { ^null }
+    version: Text.slice(tag, 1, tag.size())
+    nativeName: "protos-" + version + "-native-linux-x86_64.zip"
+    portableName: "protos-" + version + "-posix-jvm.zip"
+    native: requiredAsset(release, tag, nativeName)
+    portable: requiredAsset(release, tag, portableName)
+    nativeChecksum: requiredAsset(release, tag, nativeName + ".sha256")
+    portableChecksum: requiredAsset(release, tag, portableName + ".sha256")
+    manifest: requiredAsset(release, tag, "RELEASE_MANIFEST.txt")
+    if(native == null || portable == null || nativeChecksum == null || portableChecksum == null || manifest == null) { ^null }
+    {
+        version: version
+        tag: tag
+        title: "Protos " + version
+        url: releasePage + tag
+        publishedAt: Json.stringField(release, "published_at")
+        prerelease: true
+        native: native
+        portable: portable
+        nativeChecksum: nativeChecksum
+        portableChecksum: portableChecksum
+        manifest: manifest
+    }
+}
+
+assetNode: (asset) => {
+    Json.obj(Array(
+        Array("name", Json.str(asset.name)),
+        Array("url", Json.str(asset.url)),
+        Array("sha256", Json.str(asset.sha256))
+    ))
+}
+
+releaseNode: (release) => {
+    if(release == null) { ^Json.nul() }
+    Json.obj(Array(
+        Array("version", Json.str(release.version)),
+        Array("tag", Json.str(release.tag)),
+        Array("title", Json.str(release.title)),
+        Array("url", Json.str(release.url)),
+        Array("publishedAt", Json.str(release.publishedAt)),
+        Array("prerelease", Json.bool(true)),
+        Array("native", assetNode(release.native)),
+        Array("portable", assetNode(release.portable)),
+        Array("nativeChecksum", assetNode(release.nativeChecksum)),
+        Array("portableChecksum", assetNode(release.portableChecksum)),
+        Array("manifest", assetNode(release.manifest))
+    ))
+}
+
+envelope: (state, release) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("state", Json.str(state)),
+        Array("release", releaseNode(release))
+    )))
+}

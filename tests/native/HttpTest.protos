@@ -1,0 +1,78 @@
+// HTTP admission and response helper tests
+
+A: import("./Assert.protos")
+Http: import("../../Site/Http.protos")
+Config: import("../../Site/Config.protos")
+Text: import("../../Site/Text.protos")
+
+admit: (text) => { Http.admitTarget(A.ascii(text)) }
+
+headerOf: (response, name) => { Http.headerValue(response.headers, name) }
+
+tests: [
+    ["root and fixed paths", () => {
+        A.check(admit("/").ok, "root admitted")
+        A.equal(admit("/learn/").path, "/learn/", "trailing slash kept")
+        A.check(admit("/docs/document/spec/PROTOS_LANGUAGE_SPEC.md").ok, "document path")
+    }],
+    ["malformed targets", () => {
+        A.check(!admit("learn").ok, "not origin-form")
+        A.check(!admit("http://evil.example/").ok, "absolute-form")
+        A.check(!admit("/a b").ok, "space")
+        A.check(!admit("/a\\b").ok, "backslash")
+        A.check(!admit("/a#frag").ok, "fragment")
+        A.check(!admit("//x").ok, "empty interior segment")
+    }],
+    ["encoded separators and traversal", () => {
+        A.check(!admit("/docs/document/spec%2FX.md").ok, "encoded slash")
+        A.check(!admit("/docs/document/spec%5CX.md").ok, "encoded backslash")
+        A.check(!admit("/docs/../etc/passwd").ok, "dot-dot")
+        A.check(!admit("/docs/%2e%2e/x").ok, "encoded dot-dot")
+        A.check(!admit("/docs/./x").ok, "dot segment")
+        A.check(!admit("/x%00").ok, "encoded NUL")
+        A.check(!admit("/x%zz").ok, "invalid escape")
+        A.check(!admit("/x%4").ok, "truncated escape")
+    }],
+    ["query admission", () => {
+        q: admit("/docs/live/?family=spec&filter=values")
+        A.check(q.ok, "two parameters")
+        A.equal(Http.queryValue(q, "family"), "spec", "family value")
+        A.equal(Http.queryNames(q).size(), 2, "names")
+        A.check(!admit("/docs/live/?family=spec&family=guide").ok, "duplicate parameter")
+        A.check(!admit("/docs/live/?family").ok, "parameter without value")
+        A.check(!admit("/docs/live/?&family=spec").ok, "empty parameter")
+        A.check(!admit("/docs/live/?path=a%2Fb").ok, "encoded separator in query")
+    }],
+    ["identities and segments", () => {
+        A.check(Http.isLowerHex(A.repeat("a", 40), 40), "40 hex")
+        A.check(!Http.isLowerHex(A.repeat("A", 40), 40), "uppercase refused")
+        A.check(!Http.isLowerHex(A.repeat("a", 39), 40), "short refused")
+        A.check(Http.isSegment("hello-world.protos"), "segment")
+        A.check(!Http.isSegment(".hidden"), "leading dot")
+        A.check(!Http.isSegment(".."), "dot-dot")
+        A.check(!Http.isSegment(A.repeat("a", 65)), "65 characters")
+        A.equal(Http.normalizeSpace("  a \n\t b  "), "a b", "whitespace collapse")
+    }],
+    ["responses and canonical redirects", () => {
+        redirect: Http.redirect(308, "/docs/document/spec/X.md")
+        A.equal(redirect.status, 308, "redirect status")
+        A.equal(headerOf(redirect, "location"), Config.publicOrigin + "/docs/document/spec/X.md", "origin independent of Host")
+        notModified: Http.notModifiedResponse("\"x\"", "public")
+        A.equal(notModified.status, 304, "304")
+        A.check(notModified.body == null, "304 null body")
+        denied: Http.methodNotAllowed("GET, HEAD", "no")
+        A.equal(denied.status, 405, "405")
+        A.equal(headerOf(denied, "Allow"), "GET, HEAD", "Allow header")
+        A.equal(headerOf(Http.plainError(503, "x"), "x-content-type-options"), "nosniff", "security header")
+        A.equal(Encoding.Latin1.decode(Http.retryAfter(60)[1]), "60", "Retry-After decimal")
+    }],
+    ["conditional requests", () => {
+        request: {
+            method: "GET"
+            headers: Array(Array("If-None-Match", A.ascii("W/\"abc\", \"def\"")))
+        }
+        A.check(Http.notModified(request, "\"def\""), "list match")
+        A.check(Http.notModified(request, "\"abc\""), "weak comparison")
+        A.check(!Http.notModified(request, "\"zzz\""), "no match")
+    }]
+]

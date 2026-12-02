@@ -1,0 +1,15 @@
+/* Fixed classes for native Protos highlighting roles (GitHub-dark palette).
+   Class names are a fixed table in Site/Highlighting.protos; they are never
+   derived from source data. */
+.code-block.highlighted { background: #0d1117; color: #e6edf3; }
+.hl-plain { color: #e6edf3; }
+.hl-comment { color: #8b949e; font-style: italic; }
+.hl-string { color: #a5d6ff; }
+.hl-escape { color: #79c0ff; }
+.hl-number { color: #79c0ff; }
+.hl-language-variable { color: #ffa657; }
+.hl-control { color: #ff7b72; }
+.hl-literal { color: #79c0ff; }
+.hl-operator { color: #ff7b72; }
+.hl-punctuation { color: #c9d1d9; }
+.hl-invalid { color: #ffa198; text-decoration: underline wavy #f85149; }

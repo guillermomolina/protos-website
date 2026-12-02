@@ -1,0 +1,68 @@
+// Bounded cache, backoff and in-flight ownership tests (deterministic time)
+
+A: import("./Assert.protos")
+Cache: import("../../Site/Cache.protos")
+
+minute: 60000000000
+hour: 60 * minute
+
+tests: [
+    ["entry and byte budgets with deterministic eviction", () => {
+        cache: Cache.makeCache("t", 100, 2)
+        A.check(cache.insert("a", null, "1", "A", 40, 0, minute, hour), "a")
+        A.check(cache.insert("b", null, "1", "B", 40, 0, minute, hour), "b")
+        cache.lookup("a", 1)
+        A.check(cache.insert("c", null, "1", "C", 40, 2, minute, hour), "c evicts oldest-used")
+        A.equal(cache.lookup("b", 3).state, "missing", "b evicted")
+        A.equal(cache.lookup("a", 3).state, "fresh", "a kept")
+        A.check(cache.insert("d", null, "1", "D", 90, 4, minute, hour), "byte budget forces eviction")
+        A.check(cache.totalBytes <= 100, "byte budget held")
+    }],
+    ["oversized items are not retained", () => {
+        cache: Cache.makeCache("t", 100, 4)
+        A.check(!cache.insert("big", null, "1", "X", 101, 0, minute, hour), "refused")
+        A.equal(cache.size(), 0, "nothing retained")
+    }],
+    ["fresh, stale and expiration during suspension", () => {
+        cache: Cache.makeCache("t", 100, 4)
+        cache.insert("k", null, "1", "V", 1, 0, 15 * minute, 24 * hour)
+        A.equal(cache.lookup("k", 14 * minute).state, "fresh", "fresh")
+        captured: cache.lookup("k", 16 * minute)
+        A.equal(captured.state, "stale", "stale before waiting")
+        // Time advances while a caller waits; revalidation must not serve it.
+        A.equal(cache.lookup("k", 24 * hour).state, "missing", "expired after the wait")
+    }],
+    ["failed refresh preserves good data and stale age", () => {
+        cache: Cache.makeCache("t", 100, 4)
+        cache.insert("k", null, "1", "GOOD", 1, 0, minute, hour)
+        backoff: Cache.makeBackoff()
+        backoff.set("k", 2 * minute, minute)
+        A.check(backoff.active("k", 2 * minute + 1), "backoff active")
+        found: cache.lookup("k", 2 * minute)
+        A.equal(found.entry.payload, "GOOD", "last-known-good kept")
+        A.equal(found.entry.refreshedAt, 0, "age from last success")
+        A.check(!backoff.active("k", 4 * minute), "backoff expires")
+    }],
+    ["obsolete generation cleanup", () => {
+        cache: Cache.makeCache("t", 100, 4)
+        first: cache.nextGeneration("k")
+        second: cache.nextGeneration("k")
+        A.check(cache.insert("k", second, "2", "NEW", 1, 0, minute, hour), "current generation admitted")
+        A.check(!cache.insert("k", first, "1", "OLD", 1, 1, minute, hour), "late old completion refused")
+        A.equal(cache.lookup("k", 2).entry.payload, "NEW", "newer kept")
+        work: Cache.makeInFlight(4)
+        work.begin("k", second, "future-2")
+        work.finish("k", first)
+        A.check(work.current("k") != null, "obsolete generation cannot release newer ownership")
+        work.finish("k", second)
+        A.check(work.current("k") == null, "owner releases")
+    }],
+    ["in-flight capacity is checked before scheduling", () => {
+        work: Cache.makeInFlight(2)
+        work.begin("a", 1, "x")
+        A.check(work.canAdmit("a"), "existing key joins")
+        work.begin("b", 1, "y")
+        A.check(!work.canAdmit("c"), "full table refuses a new key before any self-request")
+        A.equal(work.begin("a", 9, "z").future, "x", "same-key callers join one Future")
+    }]
+]

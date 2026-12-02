@@ -1,0 +1,356 @@
+// Independent D064 Standard Library documentation publications
+//
+// The website-owned `protos-d064-publications.json` registry names the active
+// (X revision, H content SHA-256, M manifest digest) triple. The artifact is
+// fetched anonymously from GHCR by exact digests and verified over raw Bytes
+// before JSON decoding. D064 identity is never derived from the main catalog
+// revision; a valid publication may lag main.
+
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Upstreams: import("./Upstreams.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+repository: "guillermomolina/protos"
+indexUrl: "https://raw.githubusercontent.com/guillermomolina/protos-website/main/protos-d064-publications.json"
+tokenUrl: "https://ghcr.io/token?scope=repository%3Aguillermomolina%2Fprotos-stdlib-documentation%3Apull&service=ghcr.io"
+registry: "https://ghcr.io/v2/guillermomolina/protos-stdlib-documentation"
+cdnPrefix: "https://pkg-containers.githubusercontent.com/"
+
+manifestMediaType: "application/vnd.oci.image.manifest.v1+json"
+artifactType: "application/vnd.protos.stdlib-documentation.v1"
+layerMediaType: "application/vnd.protos.stdlib-documentation.v1+json"
+emptyMediaType: "application/vnd.oci.empty.v1+json"
+emptyDigest: "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+
+maxPublications: 128
+maxRedirectCharacters: 8192
+
+sha256Hex: (bytes) => { Text.sha256Hex(bytes) }
+
+isDigest: (value) => {
+    value != null && Text.startsWith(value, "sha256:") && Http.isLowerHex(Text.slice(value, 7, value.size()), 64)
+}
+
+refuse: (reason) => {
+    {
+        ok: false
+        reason: reason
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Publication index
+
+lockFields: ["d064ContentSha256", "d064ManifestDigest", "kind", "schemaVersion", "sourceRevision"]
+indexFields: ["schemaVersion", "kind", "repository", "activeRevision", "publications"]
+
+admitLock: (node) => {
+    if(!Json.exactFields(node, lockFields)) { ^null }
+    revision: Json.stringField(node, "sourceRevision")
+    content: Json.stringField(node, "d064ContentSha256")
+    manifest: Json.stringField(node, "d064ManifestDigest")
+    if(Json.integerField(node, "schemaVersion", 1, 1) != 1) { ^null }
+    if(Json.stringField(node, "kind") != "protos-d064-oci-lock") { ^null }
+    if(!Http.isLowerHex(revision, 40) || !Http.isLowerHex(content, 64) || !isDigest(manifest)) { ^null }
+    {
+        schemaVersion: 1
+        kind: "protos-d064-oci-lock"
+        sourceRevision: revision
+        d064ContentSha256: content
+        d064ManifestDigest: manifest
+    }
+}
+
+// Raw index Bytes -> { ok: true, locks, active } or { ok: false, reason }.
+// A missing or invalid active publication never selects another artifact.
+admitIndex: (bytes) => {
+    node: Json.parseBytes(bytes, Config.responseBytes.d064Index)
+    if(node == null || !Json.exactFields(node, indexFields)) { ^refuse("index-fields") }
+    publications: Json.itemsField(node, "publications")
+    active: Json.stringField(node, "activeRevision")
+    if(Json.integerField(node, "schemaVersion", 1, 1) != 1 ||
+        Json.stringField(node, "kind") != "protos-d064-publications" ||
+        Json.stringField(node, "repository") != repository ||
+        publications == null || publications.size() == 0 || publications.size() > maxPublications) {
+        ^refuse("index-identity")
+    }
+    locks: Acc.create()
+    seen: Map()
+    failure: null
+    selected: null
+    publications.each((item) => {
+        lock: admitLock(item)
+        if(lock == null) { failure = "lock-invalid" } else {
+            keys: Array("X:" + lock.sourceRevision, "H:" + lock.d064ContentSha256, "M:" + lock.d064ManifestDigest)
+            keys.each((key) => {
+                if(seen.containsKey(key)) { failure = "duplicate-publication" }
+                seen[key] = true
+            })
+            if(lock.sourceRevision == active) { selected = lock }
+            Acc.append(locks, lock)
+        }
+    })
+    if(failure != null) { ^refuse(failure) }
+    if(selected == null) { ^refuse("active-not-published") }
+    {
+        ok: true
+        locks: Acc.finish(locks)
+        active: selected
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Registry transport admission
+
+tokenOctet: (b) => {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 46 || b == 95 || b == 126 || b == 43 || b == 47 || b == 61 || b == 45
+}
+
+validToken: (bytes) => {
+    token: Json.stringField(Json.parseBytes(bytes, Config.responseBytes.d064Token), "token")
+    if(token == null || token.size() < 16 || token.size() > 4096) { ^null }
+    tokenBytes: Encoding.UTF8.encode(token)
+    if(tokenBytes.size() != token.size()) { ^null }
+    valid: true
+    tokenBytes.each((b) => { if(!tokenOctet(b)) { valid = false } })
+    if(valid) { token } else { null }
+}
+
+manifestUrl: (lock) => { registry + "/manifests/" + lock.d064ManifestDigest }
+blobUrl: (admission) => { registry + "/blobs/" + admission.layerDigest }
+
+// Only the fixed CDN prefix, without controls, spaces, backslashes or
+// fragments, within the length bound.
+allowedRedirect: (location) => {
+    if(location == null) { ^false }
+    location.size() > cdnPrefix.size() &&
+        location.size() <= maxRedirectCharacters &&
+        Text.startsWith(location, cdnPrefix) &&
+        Http.isPrintableAsciiWithout(location, Array(92, 35))
+}
+
+// ---------------------------------------------------------------------------
+// Cryptographic admission
+
+admitManifest: (lock, bytes) => {
+    if(bytes == null || bytes.size() == 0 || bytes.size() > Config.responseBytes.d064Manifest) { ^refuse("manifest-size") }
+    if("sha256:" + sha256Hex(bytes) != lock.d064ManifestDigest) { ^refuse("manifest-digest") }
+    manifest: Json.parseBytes(bytes, Config.responseBytes.d064Manifest)
+    if(manifest == null) { ^refuse("manifest-json") }
+    if(Json.integerField(manifest, "schemaVersion", 2, 2) != 2 ||
+        Json.stringField(manifest, "mediaType") != manifestMediaType ||
+        Json.stringField(manifest, "artifactType") != artifactType) {
+        ^refuse("manifest-format")
+    }
+    config: Json.field(manifest, "config")
+    if(Json.stringField(config, "mediaType") != emptyMediaType ||
+        Json.stringField(config, "digest") != emptyDigest ||
+        Json.integerField(config, "size", 2, 2) != 2) {
+        ^refuse("manifest-config")
+    }
+    layers: Json.itemsField(manifest, "layers")
+    if(layers == null || layers.size() != 1 || Json.members(layers[0]) == null) { ^refuse("manifest-layers") }
+    layer: layers[0]
+    size: Json.integerField(layer, "size", 1, Config.responseBytes.d064Document)
+    if(Json.stringField(layer, "mediaType") != layerMediaType ||
+        Json.stringField(layer, "digest") != "sha256:" + lock.d064ContentSha256 ||
+        size == null) {
+        ^refuse("manifest-layer")
+    }
+    annotations: Json.field(manifest, "annotations")
+    if(Json.stringField(annotations, "org.opencontainers.image.revision") != lock.sourceRevision ||
+        Json.stringField(annotations, "org.opencontainers.image.source") != "https://github.com/" + repository) {
+        ^refuse("manifest-provenance")
+    }
+    {
+        ok: true
+        admission: {
+            lock: lock
+            layerDigest: "sha256:" + lock.d064ContentSha256
+            layerSize: size
+        }
+    }
+}
+
+admitDocument: (admission, bytes) => {
+    lock: admission.lock
+    if(bytes == null || bytes.size() == 0 || bytes.size() > Config.responseBytes.d064Document) { ^refuse("document-size") }
+    if(bytes.size() != admission.layerSize) { ^refuse("document-length") }
+    if(sha256Hex(bytes) != lock.d064ContentSha256) { ^refuse("document-digest") }
+    root: Json.parseBytes(bytes, Config.responseBytes.d064Document)
+    if(root == null) { ^refuse("document-json") }
+    format: Json.field(root, "format")
+    provenance: Json.field(root, "provenance")
+    if(Json.stringField(format, "name") != "protos-documentation" ||
+        Json.integerField(format, "major", 1, 1) != 1 ||
+        Json.stringField(provenance, "kind") != "repositoryRevision" ||
+        Json.stringField(provenance, "repository") != repository ||
+        Json.stringField(provenance, "revision") != lock.sourceRevision) {
+        ^refuse("document-provenance")
+    }
+    if(Json.itemsField(root, "modules") == null || Json.itemsField(root, "symbols") == null ||
+        Json.itemsField(root, "articles") == null || Json.itemsField(root, "relationships") == null) {
+        ^refuse("document-incomplete")
+    }
+    {
+        ok: true
+        root: root
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transport procedure. `get(url, headers, maximum)` is the Upstreams
+// coordinator method or a test callable answering the same records.
+
+fetchPublication: (get, lock) => {
+    tokenResponse: get(tokenUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Token)
+    if(!tokenResponse.ok || tokenResponse.status != 200) { ^refuse("token-unavailable") }
+    token: validToken(tokenResponse.body)
+    if(token == null) { ^refuse("token-invalid") }
+    bearer: Http.header("Authorization", "Bearer " + token)
+
+    manifestResponse: get(manifestUrl(lock), Array(Http.header("Accept", manifestMediaType), bearer), Config.responseBytes.d064Manifest)
+    if(!manifestResponse.ok || manifestResponse.status != 200) { ^refuse("manifest-unavailable") }
+    manifest: admitManifest(lock, manifestResponse.body)
+    if(!manifest.ok) { ^manifest }
+
+    blob: get(blobUrl(manifest.admission), Array(bearer), Config.responseBytes.d064Document)
+    if(!blob.ok) { ^refuse("blob-unavailable") }
+    body: blob.body
+    if(blob.status != 200) {
+        if(blob.status != 307) { ^refuse("blob-status") }
+        location: Upstreams.responseHeader(blob, "Location")
+        if(!allowedRedirect(location)) { ^refuse("redirect-refused") }
+        // The bearer token is never forwarded to the CDN; a second redirect
+        // is not followed.
+        cdn: get(location, Array(Http.header("Accept", "application/octet-stream")), Config.responseBytes.d064Document)
+        if(!cdn.ok || cdn.status != 200) { ^refuse("cdn-unavailable") }
+        body = cdn.body
+    }
+    document: admitDocument(manifest.admission, body)
+    if(!document.ok) { ^document }
+    {
+        ok: true
+        root: document.root
+        bytes: body
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public API envelope (preserved)
+
+lockNode: (lock) => {
+    if(lock == null) { ^Json.nul() }
+    Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("protos-d064-oci-lock")),
+        Array("sourceRevision", Json.str(lock.sourceRevision)),
+        Array("d064ContentSha256", Json.str(lock.d064ContentSha256)),
+        Array("d064ManifestDigest", Json.str(lock.d064ManifestDigest))
+    ))
+}
+
+envelope: (state, lock, root) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("protos-d064-publication")),
+        Array("state", Json.str(state)),
+        Array("publication", lockNode(lock)),
+        Array("document", if(root == null) { Json.nul() } else { root })
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// Presentation model from the authenticated document (modules and symbols
+// only; nothing inferred from file names).
+
+sourceRecord: (node) => {
+    path: Json.stringField(node, "path")
+    range: Json.field(node, "range")
+    start: Json.integerField(Json.field(range, "start"), "line", 1, 100000000)
+    end: Json.integerField(Json.field(range, "end"), "line", 1, 100000000)
+    if(path == null || !Text.startsWith(path, "protos/lib/") || Text.contains(path, "\\") || start == null) { ^null }
+    {
+        path: path
+        startLine: start
+        endLine: if(end == null) { start } else { end }
+    }
+}
+
+optionalText: (node) => { if(node == null || Json.isNull(node)) { null } else { Json.string(node) } }
+
+callableRecord: (node) => {
+    if(node == null || Json.isNull(node)) { ^null }
+    parameters: Acc.create()
+    listed: Json.itemsField(node, "parameters")
+    if(listed != null) {
+        listed.each((item) => {
+            name: Json.string(item)
+            if(name != null) { Acc.append(parameters, name) }
+        })
+    }
+    {
+        parameters: Acc.finish(parameters)
+        rest: optionalText(Json.field(node, "restParameter"))
+    }
+}
+
+model: (lock, root) => {
+    modules: Map()
+    symbolLists: Map()
+    names: Acc.create()
+    Json.itemsField(root, "modules").each((node) => {
+        identity: Json.field(node, "identity")
+        name: Json.stringField(identity, "name")
+        if(Json.stringField(identity, "kind") == "std" && name != null && Text.startsWith(name, "std:") && !modules.containsKey(name)) {
+            logical: Text.slice(name, 4, name.size())
+            if(logical.size() > 0 && logical != "core" && !Text.startsWith(logical, "core/")) {
+                modules[name] = {
+                    name: name
+                    logical: logical
+                    route: "/reference/standard-library/api/" + Text.lowerAscii(logical) + "/"
+                    documentation: optionalText(Json.field(node, "documentation"))
+                    source: sourceRecord(Json.field(node, "source"))
+                    symbols: Array()
+                }
+                symbolLists[name] = Acc.create()
+                Acc.append(names, name)
+            }
+        }
+    })
+    Json.itemsField(root, "symbols").each((node) => {
+        identity: Json.field(node, "identity")
+        moduleName: Json.stringField(Json.field(identity, "module"), "name")
+        slot: Json.stringField(identity, "slot")
+        if(moduleName != null && symbolLists.containsKey(moduleName) && slot != null && slot.size() > 0) {
+            Acc.append(symbolLists[moduleName], {
+                slot: slot
+                documentation: optionalText(Json.field(node, "documentation"))
+                source: sourceRecord(Json.field(node, "source"))
+                callable: callableRecord(Json.field(node, "callable"))
+            })
+        }
+    })
+    ordered: Arrays.sort(Acc.finish(names), (left, right) => { Text.compare(left, right) < 0 })
+    sorted: Arrays.map(ordered, (name) => {
+        module: modules[name]
+        module.symbols = Arrays.sort(Acc.finish(symbolLists[name]), (left, right) => { Text.compare(left.slot, right.slot) < 0 })
+        module
+    })
+    {
+        revision: lock.sourceRevision
+        lock: lock
+        modules: sorted
+    }
+}
+
+moduleNamed: (model, name) => {
+    found: null
+    model.modules.each((module) => { if(module.name == name) { found = module } })
+    found
+}

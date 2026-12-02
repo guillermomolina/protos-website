@@ -1,0 +1,41 @@
+// Website service entry point (package export `Main`)
+//
+// `this.service` is the zero-argument RootActor bootstrap used by
+// `protos run --service=service Main`. The granted capabilities are private
+// local slots of this initial RootActor module (network, resolver, timing,
+// clock, filesystem); the bootstrap gathers them into an ordinary
+// Actor-local record that is never sent to Workers. The bootstrap constructs
+// the behavior and output callable, schedules `start`, and returns; no I/O is
+// performed or awaited during bootstrap.
+
+Service: import("../Site/Service.protos")
+
+handlerRef: import.resolve("self:Handler")
+
+this.service: () => {
+    writer: TextWriter(
+        process.stdout(),
+        process.stdoutEncoding()
+    )
+
+    capabilities: {
+        network: network
+        resolver: resolver
+        timing: timing
+        clock: clock
+        filesystem: filesystem
+    }
+
+    output: (message) => {
+        writer.writeLine(message).value()
+    }
+
+    behavior: Service.make(
+        capabilities,
+        handlerRef,
+        output
+    )
+
+    Actor.current().send("start")
+    behavior
+}

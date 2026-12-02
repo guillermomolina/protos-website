@@ -3,8 +3,9 @@ tmp
 node_modules
 .astro
 dist
-.protos-source
-.protos-source.*
-npm-debug.log*
-src/content/docs/community/news
-src/generated/protos-news.json
+# Only the prepared runtime data is admitted from .prepared/.
+.prepared/*
+!.prepared/data
+tests/acceptance
+tests/support
+tests/fixtures

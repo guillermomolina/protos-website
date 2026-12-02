@@ -1,80 +1,72 @@
-# WEB010: production smoke testing with rootless Podman.
-# Override variables when needed, e.g. make serve PORT=18081.
-CONTAINER_ENGINE ?= podman
-IMAGE ?= localhost/protos-website:web010
-CONTAINER_NAME ?= protos-website-web010
+# Protos-native website: local development workflow.
+#
+#   make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+#   make run     [PROTOS=/home/user/.local/bin/protos]
+#   make check   repository and preparation contract validation
+#   make test    Protos application tests + repository acceptance checks
+#   make smoke   integrated local validation against a running service
+#   make clean   remove generated preparation outputs only
+#
+# No target rebuilds Protos, runs the Protos repository suite, or requires a
+# published release.
+
+PROTOS ?= protos
+CA_BUNDLE ?= /etc/ssl/certs/ca-certificates.crt
+DATA_DIR ?= .prepared/data
 BIND_ADDR ?= 127.0.0.1
 PORT ?= 18080
-READY_ATTEMPTS ?= 30
+BASE_URL ?= http://$(BIND_ADDR):$(PORT)
+PYTHON ?= python3
 
-.PHONY: help build image serve smoke stop logs status test check
+.PHONY: help prepare prepare-assets run check test test-native test-transport test-acceptance smoke smoke-fixture clean
 
 help:
 	@printf '%s\n' \
-	  'make serve        Build/start NGINX and wait for HTTP readiness (Podman)' \
-	  'make smoke        Verify HTTP, live catalog SHA and D064 provenance' \
-	  'make stop         Stop and remove the local production container' \
-	  'make logs         Follow the production container logs' \
-	  'make status       Show the local container, including exited states' \
-	  'make build        Build the production container image' \
-	  'make test         Prepare grammar and run Node.js tests' \
-	  'make check        Run tests, source/release checks and git diff --check'
+	  'make prepare   Prepare local website data' \
+	  'make run       Run the Native website service on $(BASE_URL)' \
+	  'make check     Validate manifest, lock, prepared data and fixtures' \
+	  'make test      protos run WebsiteTests + repository acceptance checks' \
+	  'make test-transport  Real UrlClient/Timing contract tests (loopback)' \
+	  'make smoke     HTTP acceptance against a running local service' \
+	  'make clean     Remove generated preparation outputs'
 
-build: image
+prepare: prepare-assets
 
-image:
-	$(CONTAINER_ENGINE) build --target production -t $(IMAGE) .
+prepare-assets:
+	$(PYTHON) scripts/prepare-assets.py --ca-bundle "$(CA_BUNDLE)" --output "$(DATA_DIR)" \
+	  --listen-address "$(BIND_ADDR)" --listen-port "$(PORT)"
 
-serve: image
-	@$(CONTAINER_ENGINE) rm -f $(CONTAINER_NAME) >/dev/null 2>&1 || true
-	$(CONTAINER_ENGINE) run -d \
-	  --name $(CONTAINER_NAME) \
-	  -p $(BIND_ADDR):$(PORT):8080 \
-	  $(IMAGE)
-	@ready=0; attempt=0; \
-	  while [ "$$attempt" -lt "$(READY_ATTEMPTS)" ]; do \
-	    attempt=$$((attempt + 1)); \
-	    if curl --fail --silent --max-time 3 -o /dev/null \
-	      'http://$(BIND_ADDR):$(PORT)/'; then \
-	      ready=1; break; \
-	    fi; \
-	    if ! $(CONTAINER_ENGINE) inspect --format '{{.State.Running}}' \
-	      $(CONTAINER_NAME) 2>/dev/null | grep -qx true; then \
-	      break; \
-	    fi; \
-	    sleep 1; \
-	  done; \
-	  if [ "$$ready" -ne 1 ]; then \
-	    printf 'WEB010_SERVE_READY=FAIL\n' >&2; \
-	    $(CONTAINER_ENGINE) ps -a --filter name=$(CONTAINER_NAME) >&2; \
-	    $(CONTAINER_ENGINE) logs --tail 100 $(CONTAINER_NAME) >&2 || true; \
-	    exit 1; \
-	  fi; \
-	  printf 'WEB010_SERVE_READY=PASS attempts=%s\n' "$$attempt"; \
-	  printf 'WEB010_SERVE=http://%s:%s/\n' '$(BIND_ADDR)' '$(PORT)'
+run:
+	PROTOS="$(PROTOS)" DATA_DIR="$(abspath $(DATA_DIR))" sh scripts/run-local.sh
+
+# Verify prepared local inputs and the package manifest.
+check:
+	$(PROTOS) package manifest
+	$(PYTHON) scripts/prepare-assets.py --verify-only --output "$(DATA_DIR)"
+	$(PYTHON) -m unittest discover -s tests/acceptance -p 'test_*.py'
+	git diff --check
+
+test: test-native test-acceptance
+
+# Pure unit suites: no capability is granted.
+test-native:
+	$(PROTOS) run WebsiteTests
+
+# Real UrlClient/Timing contract tests against the loopback fixture server
+# (test-only entry; minimal grants).
+test-transport:
+	$(PYTHON) tests/support/fixture_server.py --port 18181 & server=$$!; \
+	  trap 'kill $$server' EXIT; sleep 1; \
+	  $(PROTOS) run --allow-network --allow-resolver --allow-timing TransportTests
+
+test-acceptance:
+	$(PYTHON) -m unittest discover -s tests/acceptance -p 'test_*.py'
 
 smoke:
-	@python3 scripts/smoke-production.py \
-	  --base-url 'http://$(BIND_ADDR):$(PORT)' || { \
-	  $(CONTAINER_ENGINE) ps -a --filter name=$(CONTAINER_NAME) >&2; \
-	  $(CONTAINER_ENGINE) logs --tail 100 $(CONTAINER_NAME) >&2 || true; \
-	  exit 1; \
-	}
+	$(PYTHON) scripts/smoke-production.py --base-url '$(BASE_URL)' --mode public
 
-stop:
-	@$(CONTAINER_ENGINE) rm -f $(CONTAINER_NAME) >/dev/null 2>&1 || true
-	@printf 'WEB010_STOPPED=%s\n' '$(CONTAINER_NAME)'
+smoke-fixture:
+	$(PYTHON) scripts/smoke-production.py --base-url '$(BASE_URL)' --mode fixture
 
-logs:
-	$(CONTAINER_ENGINE) logs -f $(CONTAINER_NAME)
-
-status:
-	$(CONTAINER_ENGINE) ps -a --filter name=$(CONTAINER_NAME)
-
-test:
-	npm run prepare:protos
-	node --test tests/*.test.mjs
-
-check: test
-	npm run check
-	git diff --check
+clean:
+	rm -rf .prepared

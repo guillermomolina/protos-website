@@ -1,0 +1,113 @@
+// Website configuration. Every numerical limit here is an initial engineering
+// default, not a measured capacity or performance result.
+//
+// Durations carry their unit in the slot name. Elapsed time, expiry and
+// deadlines are compared exclusively against monotonic nanoseconds.
+
+nanosecondsPerSecond: 1000000000
+nanosecondsPerMinute: 60 * nanosecondsPerSecond
+nanosecondsPerHour: 60 * nanosecondsPerMinute
+
+publicOrigin: "https://www.protoslang.com"
+
+listen: {
+    // Loopback for local development. A container passes an explicit private
+    // backend address through the prepared configuration file.
+    address: "127.0.0.1"
+    port: 18080
+    // Explicitly admitted IPv4 bindings: loopback (local development) and
+    // the container-private wildcard behind the private ingress.
+    admittedAddresses: ["127.0.0.1", "0.0.0.0"]
+}
+
+http: {
+    workers: 2
+    maxConnections: 16
+    maxPendingAccepts: 2
+    maxRequestLineBytes: 8192
+    maxHeaderBytes: 16384
+    maxHeaderFields: 64
+    maxRequestBodyBytes: 4096
+    maxQueryParameters: 8
+    maxQueryValueBytes: 1024
+    maxPathBytes: 2048
+}
+
+catalog: {
+    maxDocuments: 1024
+    maxTreeEntries: 16384
+    maxTreeResponseBytes: 4194304
+    maxCommitResponseBytes: 1048576
+    maxRelativePathCharacters: 240
+    maxPathSegments: 12
+}
+
+documents: {
+    maxSourceBytes: 524288
+    maxPageBytes: 4194304
+}
+
+caches: {
+    sourceBytes: 16777216
+    sourceEntries: 256
+    workerHtmlBytes: 8388608
+    workerHtmlEntries: 64
+    freshNanoseconds: 15 * nanosecondsPerMinute
+    maxStaleNanoseconds: 24 * nanosecondsPerHour
+    refreshesPerKey: 1
+}
+
+// Failure backoff policies preserved from the previous endpoint services.
+backoff: {
+    releaseFailureNanoseconds: 5 * nanosecondsPerMinute
+    announcementsFailureNanoseconds: 5 * nanosecondsPerMinute
+    projectStatusFailureNanoseconds: 60 * nanosecondsPerSecond
+    revisionFailureNanoseconds: 60 * nanosecondsPerSecond
+    catalogFailureNanoseconds: 60 * nanosecondsPerSecond
+    documentFailureNanoseconds: 60 * nanosecondsPerSecond
+    d064FailureNanoseconds: 60 * nanosecondsPerSecond
+    // Upper bound applied to any upstream Retry-After or rate-limit reset.
+    maxUpstreamDelayNanoseconds: 1 * nanosecondsPerHour
+}
+
+outbound: {
+    concurrentOperations: 4
+    restRequestsPerWindow: 40
+    restWindowNanoseconds: 1 * nanosecondsPerHour
+    observationDeadlineNanoseconds: 5 * nanosecondsPerSecond
+    maxStatusLineBytes: 8192
+    maxHeaderBytes: 32768
+    maxHeaderFields: 100
+    userAgent: "protos-website-native"
+}
+
+// Endpoint-specific response bounds preserved where they are stricter.
+responseBytes: {
+    release: 524288
+    announcements: 2097152
+    projectStatus: 786432
+    d064Index: 131072
+    d064Token: 8192
+    d064Manifest: 16384
+    d064Document: 2097152
+}
+
+trust: {
+    maxCertificates: 256
+    maxCertificateBytes: 65536
+    maxAggregateBytes: 4194304
+}
+
+highlighting: {
+    maxBlocksPerDocument: 64
+    maxUtf16UnitsPerBlock: 32768
+    maxUtf16UnitsPerDocument: 131072
+    maxScalarsPerBlock: 32768
+    maxPiecesPerBlock: 32769
+}
+
+assets: {
+    maxAssetBytes: 4194304
+    maxShellSegmentBytes: 65536
+    maxContentBytes: 262144
+}

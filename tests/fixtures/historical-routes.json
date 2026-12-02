@@ -1,0 +1,873 @@
+{
+  "schemaVersion": 1,
+  "kind": "protos-website-historical-routes",
+  "count": 123,
+  "classificationCounts": {
+    "not-found": 13,
+    "crawled-not-indexed": 110
+  },
+  "notes": "originalClassification is acceptance metadata from the original audit, not the expected new HTTP result. published-api-* statuses depend on the authenticated D064 publication (200 when present, 404 when absent from a valid publication, 503 when unavailable). canonical-document redirects require continued admission by the captured catalog (503 when the catalog is unavailable, 404 when no longer admitted).",
+  "routes": [
+    {
+      "url": "/reference/standard-library/source/io/processstreams/",
+      "originalClassification": "not-found",
+      "disposition": "canonical-document",
+      "target": "protos/lib/io/process_streams/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/uint16/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/bufferedreader/",
+      "originalClassification": "not-found",
+      "disposition": "canonical-document",
+      "target": "protos/lib/io/buffered_reader/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/uint8/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/int16/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/uint32/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/int64/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/int8/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/int32/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/reference/standard-library/source/core/bufferedwriter/",
+      "originalClassification": "not-found",
+      "disposition": "canonical-document",
+      "target": "protos/lib/io/buffered_writer/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/uint64/",
+      "originalClassification": "not-found",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/learn/examples/programs/concurrency/future-chain/",
+      "originalClassification": "not-found",
+      "disposition": "canonical-document",
+      "target": "protos/examples/concurrency/future-chain.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/community/news/",
+      "originalClassification": "not-found",
+      "disposition": "fixed-page",
+      "target": "/community/news/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/examples/programs/hello-world/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/hello-world.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/objects/this/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/objects/this.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/concurrency/actor-current/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/concurrency/actor-current.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/closures/shared-captured-state/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/closures/shared-captured-state.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/closures/basic/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/closures/basic.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/closures/higher-order/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/closures/higher-order.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/objects/inherited-callability/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/objects/inherited-callability.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/algorithms/factorial-recursive/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/algorithms/factorial-recursive.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/objects/delegation/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/objects/delegation.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/control-flow/conditional/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/control-flow/conditional.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/closures/rest-arguments/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/closures/rest-arguments.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/concurrency/parallel-execution/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/concurrency/parallel-execution.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/concurrency/actor-group-request/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/concurrency/actor-group-request.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/collections/maps/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/collections/maps.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/programs/concurrency/actor-send-fifo/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/concurrency/actor-send-fifo.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/context/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Context.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/collections/set/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/collections/set/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/math/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/math",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/core/prelude/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/prelude.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/collections/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/collections",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/network/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/network",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/core/bytes/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Bytes.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/textwriter/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/TextWriter.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/object/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Object.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/array/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Array.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/ipendpoint/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/network/IpEndpoint.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/collections/identityset/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/collections/identity_set/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/float/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Float.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/process/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Process.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/network/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/network/Network.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/network/ipendpoints/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/network/ip_endpoints/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/text/latin1/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/text/latin1/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/io/files/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/io/files/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/integer/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Integer.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/math/integer/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/math/integer/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/io/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/io",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/core/invalidreturn/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/InvalidReturn.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/json/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/json",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/core/ipaddress/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/network/IpAddress.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/string/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/String.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/tcplistener/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/network/TcpListener.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/error/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Error.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/textreader/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/TextReader.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/map/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Map.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/number/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Number.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/encoding/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/Encoding.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/text/utf16be/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/text/utf16be/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/tcpconnection/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/network/TcpConnection.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/text/utf16le/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/text/utf16le/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/core/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/core",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/core/identitymap/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/core/IdentityMap.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/csv/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "family-index",
+      "target": "protos/lib/csv",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/source/crypto/sha256/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/crypto/sha256/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/standard-library/source/json/json/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/lib/json/json/module.protos",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/tutorials/04-control-flow/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/04-control-flow",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/02-objects/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/02-objects",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/10-actors/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/10-actors",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/09-futures/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/09-futures",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/06-path-values/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/06-path-values",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/03-closures/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/03-closures",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/08-language-interactions/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/08-language-interactions",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/05-collections/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/05-collections",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/12-system-resources/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "tutorial-index",
+      "target": "protos/tutorials/12-system-resources",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/api/math/integer/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:math/integer",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/uri/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:uri",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/network/ipendpoints/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:network/ip_endpoints",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/cli/commandline/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:cli/command_line",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/text/latin1/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:text/latin1",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/network/ipaddresses/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:network/ip_addresses",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/text/utf16be/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:text/utf16be",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/io/processstreams/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:io/process_streams",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/collections/set/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:collections/set",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/io/files/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:io/files",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/collections/array/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:collections/array",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/collections/identityset/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:collections/identity_set",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/csv/csv/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:csv/csv",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/standard-library/api/crypto/sha256/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-module",
+      "target": "std:crypto/sha256",
+      "expectedStatus": null
+    },
+    {
+      "url": "/reference/language/specification/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/PROTOS_LANGUAGE_SPEC.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/io/network/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/io/NETWORK.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/semantics/errors/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/semantics/ERRORS.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/concurrency/futures-and-tasks/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/concurrency/FUTURES_AND_TASKS.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/semantics/modules/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/semantics/MODULES.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/runtime/abstract-runtime/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/runtime/ABSTRACT_RUNTIME.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/concurrency/distributed-runtime/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/concurrency/DISTRIBUTED_RUNTIME.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/semantics/object-model/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/semantics/OBJECT_MODEL.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/semantics/values-and-collections/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/semantics/VALUES_AND_COLLECTIONS.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/reference/language/concurrency/parallel-execution/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "spec/concurrency/PARALLEL_EXECUTION.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/source-style/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/SOURCE_STYLE.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/09-isolated-parallel-execution/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/09-isolated-parallel-execution.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/01-bindings-contexts-and-state/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/01-bindings-contexts-and-state.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/10-actors-actorrefs-and-groups/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/10-actors-actorrefs-and-groups.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/12-matching-expressions/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/12-matching-expressions.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/07-errors-handlers-ensure-and-resource-lifetime/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/07-errors-handlers-ensure-and-resource-lifetime.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/05-values-identity-equality-and-collections/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/05-values-identity-equality-and-collections.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/08-futures-and-structured-concurrency/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/08-futures-and-structured-concurrency.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/02-objects-delegation-and-composition/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/02-objects-delegation-and-composition.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/guide/11-process-io-filesystems-and-authority/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "docs/guide/11-process-io-filesystems-and-authority.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/learn/examples/catalog/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "canonical-document",
+      "target": "protos/examples/README.md",
+      "expectedStatus": 308
+    },
+    {
+      "url": "/community/news/2026-09-13-perf006-complete/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "retired",
+      "target": null,
+      "expectedStatus": 410
+    },
+    {
+      "url": "/learn/examples/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/learn/examples/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/reference/standard-library/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/language/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/reference/language/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/tutorials/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/learn/tutorials/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/standard-library/api/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "published-api-index",
+      "target": "/reference/standard-library/api/",
+      "expectedStatus": null
+    },
+    {
+      "url": "/learn/guide/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/learn/guide/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/reference/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/reference/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/community/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/community/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/design/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/design/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/learn/getting-started/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/learn/getting-started/",
+      "expectedStatus": 200
+    },
+    {
+      "url": "/",
+      "originalClassification": "crawled-not-indexed",
+      "disposition": "fixed-page",
+      "target": "/",
+      "expectedStatus": 200
+    }
+  ]
+}

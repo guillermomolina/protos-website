@@ -1,0 +1,70 @@
+// robots.txt plus XML sitemaps generated from one admitted catalog generation
+// plus the fixed public route registry. XML is produced exclusively through
+// the Standard Library XML encoder. No lastmod values are published.
+
+XML: import("std:xml/xml")
+Config: import("./Config.protos")
+Catalog: import("./Catalog.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+namespace: "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+element: (localName, children, declarations) => {
+    {
+        kind: "element"
+        name: {
+            namespaceURI: namespace
+            localName: localName
+            prefix: null
+        }
+        attributes: Array()
+        namespaceDeclarations: declarations
+        children: children
+    }
+}
+
+text: (value) => {
+    {
+        kind: "text"
+        value: value
+    }
+}
+
+location: (url) => { element("loc", Array(text(url)), Array()) }
+
+document: (rootName, children) => {
+    namespaceBinding: {
+        prefix: null
+        namespaceURI: namespace
+    }
+    {
+        kind: "document"
+        declaration: null
+        prolog: Array()
+        root: element(rootName, children, Array(namespaceBinding))
+        epilog: Array()
+    }
+}
+
+robots: () => {
+    "User-agent: *\nAllow: /\n\nSitemap: " + Config.publicOrigin + "/sitemap-index.xml\n"
+}
+
+index: () => {
+    XML.encode(document("sitemapindex", Array(
+        element("sitemap", Array(location(Config.publicOrigin + "/sitemap-0.xml")), Array())
+    )))
+}
+
+urls: (fixedPaths, catalog) => {
+    entries: Acc.create()
+    fixedPaths.each((path) => {
+        Acc.append(entries, element("url", Array(location(Config.publicOrigin + path)), Array()))
+    })
+    catalog.entries.each((entry) => {
+        if(Catalog.isPublicNavigation(entry)) {
+            Acc.append(entries, element("url", Array(location(Config.publicOrigin + "/docs/document/" + entry.path)), Array()))
+        }
+    })
+    XML.encode(document("urlset", Acc.finish(entries)))
+}

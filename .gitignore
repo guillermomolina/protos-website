@@ -2,55 +2,16 @@
 # Do not change this to `/tmp/`: the checkout may contain `tmp` as a symlink.
 /tmp
 
-# Node / Astro
+# Generated preparation outputs (never committed).
+/.prepared/
+
+# Legacy build outputs that may still exist in old checkouts.
 /node_modules
 /.astro
 /dist
-
-
-# Website-owned branding assets are committed under public/protos-branding/.
-
-# Generated Programming Guide pages rendered from the exact-SHA Protos source.
-# The curated guide index stays tracked; canonical chapter/style copies do not.
-/src/content/docs/learn/guide/[0-9][0-9]-*.md
-/src/content/docs/learn/guide/source-style.md
-# Generated guide topic sections (tools, library, embedding, interop, ...).
-/src/content/docs/learn/guide/*/
-
-# Generated tutorial group pages rendered from exact-SHA executable sources.
-# The curated tutorials index stays tracked; generated groups do not.
-/src/content/docs/learn/tutorials/[0-9][0-9]-*/
-
-# Generated task catalog and executable example pages from exact-SHA source.
-# The curated examples index stays tracked.
-/src/content/docs/learn/examples/catalog/
-/src/content/docs/learn/examples/programs/
-
-# Generated language/specification reference from exact-SHA canonical sources.
-# The curated language index stays tracked.
-/src/content/docs/reference/language/specification/
-/src/content/docs/reference/language/grammar/
-/src/content/docs/reference/language/semantics/
-/src/content/docs/reference/language/concurrency/
-/src/content/docs/reference/language/io/
-/src/content/docs/reference/language/runtime/
-
-# Generated exact-SHA standard-library source browser.
-# The curated standard-library index stays tracked.
-/src/content/docs/reference/standard-library/source/
-
-# Generated exact-SHA D064 Standard Library API reference.
-# The curated standard-library index stays tracked.
-/src/content/docs/reference/standard-library/api/
-
-# Generated exact-SHA project news archive and Home metadata.
-# Canonical milestone content remains owned by guillermomolina/protos/docs/news/.
-/src/content/docs/community/news/
-/src/generated/protos-news.json
 
 # Local/editor noise
 .DS_Store
 npm-debug.log*
 
-# Generated from the exact locked VS Code TextMate grammar.
-/src/scripts/generated/protos-grammar.js
+/dist-input/

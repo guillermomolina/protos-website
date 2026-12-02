@@ -1,0 +1,186 @@
+// Bounded website-local caches built from ordinary Protos data
+//
+// No disk persistence, no external cache, no AST caching, and no Actor per
+// entry, request or URL. Time is supplied by the caller as monotonic
+// nanoseconds.
+
+// ---------------------------------------------------------------------------
+// LRU cache with byte and entry budgets.
+//
+// Entries record key, identity, payload, byte cost, last successful refresh
+// time, last-use order, freshness and expiration. Stale age is measured from
+// the last successful admission; a failed refresh never touches an entry.
+
+makeCache: (name, maxBytes, maxEntries) => {
+    {
+        name: name
+        maxBytes: maxBytes
+        maxEntries: maxEntries
+        entries: Map()
+        totalBytes: 0
+        useCounter: 0
+        // Highest started generation per key.
+        generations: Map()
+
+        size: () => { this.entries.size() }
+
+        // Answers { state: "fresh" | "stale" | "missing", entry }. Expired
+        // entries are removed: they are no longer admissible stale data.
+        lookup: (key, now) => {
+            if(!this.entries.containsKey(key)) {
+                ^{
+                    state: "missing"
+                    entry: null
+                }
+            }
+            entry: this.entries[key]
+            if(now >= entry.expiresAt) {
+                this.remove(key)
+                ^{
+                    state: "missing"
+                    entry: null
+                }
+            }
+            this.useCounter = this.useCounter + 1
+            entry.lastUse = this.useCounter
+            state: if(now < entry.freshUntil) { "fresh" } else { "stale" }
+            {
+                state: state
+                entry: entry
+            }
+        }
+
+        nextGeneration: (key) => {
+            current: this.generations.atIfAbsent(key, () => { 0 })
+            this.generations[key] = current + 1
+            current + 1
+        }
+
+        isCurrentGeneration: (key, generation) => {
+            this.generations.atIfAbsent(key, () => { 0 }) == generation
+        }
+
+        // Inserts or replaces; answers true when retained. Oversized items
+        // and completions of an obsolete generation are refused.
+        insert: (key, generation, identity, payload, cost, now, freshNanoseconds, staleNanoseconds) => {
+            if(generation != null && !this.isCurrentGeneration(key, generation)) { ^false }
+            if(cost < 0 || cost > this.maxBytes || this.maxEntries < 1) { ^false }
+            this.remove(key)
+            while(this.entries.size() >= this.maxEntries || this.totalBytes + cost > this.maxBytes) {
+                if(!this.evictOne()) { ^false }
+            }
+            this.useCounter = this.useCounter + 1
+            this.entries[key] = {
+                key: key
+                identity: identity
+                payload: payload
+                cost: cost
+                refreshedAt: now
+                lastUse: this.useCounter
+                freshUntil: now + freshNanoseconds
+                expiresAt: now + staleNanoseconds
+            }
+            this.totalBytes = this.totalBytes + cost
+            true
+        }
+
+        remove: (key) => {
+            if(this.entries.containsKey(key)) {
+                this.totalBytes = this.totalBytes - this.entries[key].cost
+                this.entries.remove(key)
+            }
+            null
+        }
+
+        // Marks an entry for refresh without discarding last-known-good data.
+        invalidate: (key) => {
+            if(this.entries.containsKey(key)) {
+                entry: this.entries[key]
+                entry.freshUntil = entry.refreshedAt
+            }
+            null
+        }
+
+        // Deterministic eviction of the oldest last-use order.
+        evictOne: () => {
+            victim: null
+            oldest: 0 - 1
+            this.entries.each((key, entry) => {
+                if(oldest < 0 || entry.lastUse < oldest) {
+                    oldest = entry.lastUse
+                    victim = key
+                }
+            })
+            if(victim == null) { ^false }
+            this.remove(victim)
+            true
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Failure backoff markers: key -> { until, generation }.
+
+makeBackoff: () => {
+    {
+        until: Map()
+
+        active: (key, now) => {
+            if(!this.until.containsKey(key)) { ^false }
+            if(now >= this.until[key]) {
+                this.until.remove(key)
+                ^false
+            }
+            true
+        }
+
+        set: (key, now, durationNanoseconds) => {
+            this.until[key] = now + durationNanoseconds
+            null
+        }
+
+        clear: (key) => {
+            if(this.until.containsKey(key)) { this.until.remove(key) }
+            null
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// In-flight refresh ownership.
+//
+// One terminal result per key. Admission is checked before any work is
+// scheduled; ownership is released only by the owning generation.
+
+makeInFlight: (maxKeys) => {
+    {
+        maxKeys: maxKeys
+        work: Map()
+
+        current: (key) => { this.work.atIfAbsent(key, () => { null }) }
+
+        // True when `key` is already in flight or a new key fits.
+        canAdmit: (key) => { this.work.containsKey(key) || this.work.size() < this.maxKeys }
+
+        // Registers the scheduled Future; answers the joined record.
+        begin: (key, generation, future) => {
+            if(this.work.containsKey(key)) { ^this.work[key] }
+            if(this.work.size() >= this.maxKeys) { ^null }
+            record: {
+                generation: generation
+                future: future
+            }
+            this.work[key] = record
+            record
+        }
+
+        finish: (key, generation) => {
+            if(this.work.containsKey(key) && this.work[key].generation == generation) {
+                this.work.remove(key)
+            }
+            null
+        }
+
+        size: () => { this.work.size() }
+    }
+}

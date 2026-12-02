@@ -1,0 +1,318 @@
+// Website-specific HTTP helpers - responses, headers, method and target
+// admission, content types, Cache-Control, ETag, Retry-After, errors and
+// canonical redirects. This is not a general-purpose web framework.
+//
+// Public response shape:
+//     { status: 200, headers: [[name, Bytes]], body: Bytes or null }
+// Content-Length and HEAD body suppression are owned by the Standard Library
+// HTTP server; HEAD receives the GET representation.
+
+Config: import("./Config.protos")
+Text: import("./Text.protos")
+Acc: import("./ArrayAccumulator.protos")
+Arrays: import("std:collections/array")
+
+// ---------------------------------------------------------------------------
+// Byte-level ASCII admission
+
+isDigit: (b) => { b >= 48 && b <= 57 }
+isLowerHexByte: (b) => { (b >= 48 && b <= 57) || (b >= 97 && b <= 102) }
+isUpperAlpha: (b) => { b >= 65 && b <= 90 }
+isLowerAlpha: (b) => { b >= 97 && b <= 122 }
+
+// Exact lowercase hexadecimal identity of the given length.
+isLowerHex: (text, length) => {
+    if(text == null) { ^false }
+    bytes: Encoding.UTF8.encode(text)
+    if(bytes.size() != length) { ^false }
+    valid: true
+    bytes.each((b) => { if(!isLowerHexByte(b)) { valid = false } })
+    valid
+}
+
+// Path segment grammar `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}`.
+isSegment: (text) => {
+    if(text == null) { ^false }
+    bytes: Encoding.UTF8.encode(text)
+    if(bytes.size() < 1 || bytes.size() > 64) { ^false }
+    if(text == "." || text == "..") { ^false }
+    index: 0
+    while(index < bytes.size()) {
+        b: bytes[index]
+        ok: isDigit(b) || isUpperAlpha(b) || isLowerAlpha(b) || b == 95 || b == 45 || (b == 46 && index > 0)
+        if(!ok) { ^false }
+        index = index + 1
+    }
+    true
+}
+
+// Printable ASCII (33..126) without the forbidden octets.
+isPrintableAsciiWithout: (text, forbidden) => {
+    valid: true
+    Encoding.UTF8.encode(text).each((b) => {
+        if(b < 33 || b > 126 || Arrays.contains(forbidden, b)) { valid = false }
+    })
+    valid
+}
+
+// Unicode scalars and UTF-16 units are distinct budgets.
+scalarCount: (text) => { text.size() }
+utf16Units: (text) => { Text.utf16Units(text) }
+
+// Collapse runs of ASCII whitespace to single spaces and trim.
+normalizeSpace: (text) => {
+    words: Acc.create()
+    current: Text.builder()
+    hasWord: false
+    text.each((scalar) => {
+        if(Text.isAsciiSpace(scalar)) {
+            if(hasWord) {
+                Acc.append(words, Text.build(current))
+                current = Text.builder()
+                hasWord = false
+            }
+        } else {
+            Text.appendText(current, scalar)
+            hasWord = true
+        }
+    })
+    if(hasWord) { Acc.append(words, Text.build(current)) }
+    Text.join(Acc.finish(words), " ")
+}
+
+truncateScalars: (text, maximum) => {
+    if(text.size() <= maximum) { ^text }
+    Text.slice(text, 0, maximum)
+}
+
+// ---------------------------------------------------------------------------
+// Headers
+
+latin1: (text) => { Encoding.Latin1.encode(text) }
+
+header: (name, value) => { Array(name, latin1(value)) }
+
+// Case-insensitive single-valued header lookup (null when absent or
+// duplicated).
+headerValue: (headers, name) => {
+    lower: Text.lowerAscii(name)
+    found: null
+    count: 0
+    headers.each((pair) => {
+        if(Text.lowerAscii(pair[0]) == lower) {
+            count = count + 1
+            found = pair[1]
+        }
+    })
+    if(count != 1) { ^null }
+    Encoding.Latin1.decode(found)
+}
+
+requestHeader: (request, name) => { headerValue(request.headers, name) }
+
+contentTypes: %{
+    "html": "text/html; charset=utf-8"
+    "json": "application/json; charset=utf-8"
+    "xml": "application/xml; charset=utf-8"
+    "text": "text/plain; charset=utf-8"
+}
+
+cacheControl: %{
+    "none": "no-store"
+    "page": "public, max-age=300"
+    "asset": "public, max-age=3600"
+    "unavailable": "no-store"
+}
+
+etag: (sha256Hex) => { "\"" + sha256Hex + "\"" }
+
+// If-None-Match comparison (list, `*`, weak prefix ignored for GET/HEAD).
+notModified: (request, tag) => {
+    raw: requestHeader(request, "If-None-Match")
+    if(raw == null) { ^false }
+    if(Text.trimAscii(raw) == "*") { ^true }
+    matched: false
+    Text.split(raw, ",").each((candidate) => {
+        value: Text.trimAscii(candidate)
+        if(Text.startsWith(value, "W/")) { value = Text.slice(value, 2, value.size()) }
+        if(value == tag) { matched = true }
+    })
+    matched
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+
+response: (status, contentType, cacheControlValue, body, extraHeaders) => {
+    headers: Acc.create()
+    Acc.append(headers, Array("X-Content-Type-Options", latin1("nosniff")))
+    Acc.append(headers, Array("Referrer-Policy", latin1("strict-origin-when-cross-origin")))
+    Acc.append(headers, Array("X-Frame-Options", latin1("DENY")))
+    if(contentType != null) { Acc.append(headers, Array("Content-Type", latin1(contentType))) }
+    Acc.append(headers, Array("Cache-Control", latin1(cacheControlValue)))
+    extraHeaders.each((pair) => { Acc.append(headers, pair) })
+    {
+        status: status
+        headers: Acc.finish(headers)
+        body: body
+    }
+}
+
+htmlBytes: (status, bytes, cacheControlValue, extraHeaders) => {
+    response(status, contentTypes["html"], cacheControlValue, bytes, extraHeaders)
+}
+
+json: (status, bytes, extraHeaders) => {
+    response(status, contentTypes["json"], "no-store", bytes, extraHeaders)
+}
+
+notModifiedResponse: (tag, cacheControlValue) => {
+    {
+        status: 304
+        headers: Array(Array("ETag", latin1(tag)), Array("Cache-Control", latin1(cacheControlValue)))
+        body: null
+    }
+}
+
+methodNotAllowed: (allow, body) => {
+    response(405, contentTypes["text"], "no-store", Encoding.UTF8.encode(body), Array(Array("Allow", latin1(allow))))
+}
+
+retryAfter: (seconds) => { Array("Retry-After", latin1(Text.decimal(seconds))) }
+
+// Canonical redirects always use the fixed public origin.
+redirect: (status, path) => {
+    response(status, null, "public, max-age=3600", null, Array(Array("Location", latin1(Config.publicOrigin + path))))
+}
+
+plainError: (status, message) => {
+    response(status, contentTypes["text"], "no-store", Encoding.UTF8.encode(message + "\n"), Array())
+}
+
+isRead: (request) => { request.method == "GET" || request.method == "HEAD" }
+
+// ---------------------------------------------------------------------------
+// Target admission
+//
+// Answers { ok: true, path, segments, trailingSlash, query, hasQuery } or
+// { ok: false, status: 400 }. Rejected: non-origin-form targets, controls,
+// non-ASCII, backslashes, fragments, encoded separators/dots/percent/NUL,
+// traversal, empty interior segments, oversized or duplicate parameters.
+
+malformed: () => {
+    {
+        ok: false
+        status: 400
+    }
+}
+
+hexValue: (b) => {
+    if(b >= 48 && b <= 57) { ^b - 48 }
+    if(b >= 97 && b <= 102) { ^b - 87 }
+    if(b >= 65 && b <= 70) { ^b - 55 }
+    0 - 1
+}
+
+// Strict percent-decoding of bytes[start, end) into a Latin-1 String.
+percentDecode: (bytes, start, end, plusAsSpace) => {
+    out: Encoding.Latin1.encode("")
+    index: start
+    while(index < end) {
+        b: bytes[index]
+        if(b == 37) {
+            if(index + 2 >= end) { ^null }
+            high: hexValue(bytes[index + 1])
+            low: hexValue(bytes[index + 2])
+            if(high < 0 || low < 0) { ^null }
+            decoded: high * 16 + low
+            if(decoded < 32 || decoded > 126) { ^null }
+            if(decoded == 47 || decoded == 92 || decoded == 37 || decoded == 46) { ^null }
+            out.add(decoded)
+            index = index + 3
+        } else {
+            if(plusAsSpace && b == 43) { out.add(32) } else { out.add(b) }
+            index = index + 1
+        }
+    }
+    Encoding.Latin1.decode(out)
+}
+
+admitTarget: (target) => {
+    if(target.size() == 0 || target.size() > Config.http.maxPathBytes) { ^malformed() }
+    if(target[0] != 47) { ^malformed() }
+    queryStart: 0 - 1
+    index: 0
+    while(index < target.size()) {
+        b: target[index]
+        if(b <= 32 || b >= 127 || b == 92 || b == 35) { ^malformed() }
+        if(b == 63 && queryStart < 0) { queryStart = index }
+        index = index + 1
+    }
+    pathEnd: if(queryStart < 0) { target.size() } else { queryStart }
+    trailingSlash: target[pathEnd - 1] == 47
+
+    segments: Acc.create()
+    segmentStart: 1
+    position: 1
+    while(position <= pathEnd) {
+        if(position == pathEnd || target[position] == 47) {
+            if(position > segmentStart) {
+                segment: percentDecode(target, segmentStart, position, false)
+                if(segment == null || segment == "." || segment == "..") { ^malformed() }
+                Acc.append(segments, segment)
+            } else {
+                if(position != pathEnd && pathEnd > 1) { ^malformed() }
+            }
+            segmentStart = position + 1
+        }
+        position = position + 1
+    }
+
+    query: Acc.create()
+    names: Map()
+    if(queryStart >= 0) {
+        partStart: queryStart + 1
+        cursor: partStart
+        while(cursor <= target.size()) {
+            if(cursor == target.size() || target[cursor] == 38) {
+                if(cursor == partStart) { ^malformed() }
+                equals: 0 - 1
+                scan: partStart
+                while(scan < cursor) {
+                    if(target[scan] == 61 && equals < 0) { equals = scan }
+                    scan = scan + 1
+                }
+                if(equals <= partStart) { ^malformed() }
+                name: percentDecode(target, partStart, equals, false)
+                value: percentDecode(target, equals + 1, cursor, true)
+                if(name == null || value == null || names.containsKey(name)) { ^malformed() }
+                if(value.size() > Config.http.maxQueryValueBytes) { ^malformed() }
+                names[name] = true
+                Acc.append(query, Array(name, value))
+                if(Acc.size(query) > Config.http.maxQueryParameters) { ^malformed() }
+                partStart = cursor + 1
+            }
+            cursor = cursor + 1
+        }
+    }
+
+    segmentArray: Acc.finish(segments)
+    pathText: "/" + Text.join(segmentArray, "/")
+    if(trailingSlash && segmentArray.size() > 0) { pathText = pathText + "/" }
+    {
+        ok: true
+        path: pathText
+        segments: segmentArray
+        trailingSlash: trailingSlash
+        query: Acc.finish(query)
+        hasQuery: queryStart >= 0
+    }
+}
+
+queryValue: (admitted, name) => {
+    found: null
+    admitted.query.each((pair) => { if(pair[0] == name) { found = pair[1] } })
+    found
+}
+
+queryNames: (admitted) => { Arrays.map(admitted.query, (pair) => { pair[0] }) }

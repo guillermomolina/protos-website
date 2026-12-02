@@ -1,67 +1,77 @@
-FROM --platform=$BUILDPLATFORM node:24.21.0-bookworm-slim AS base
+# Protos-native website image contract (linux/amd64 only).
+#
+# Inputs that MUST be supplied explicitly; there are no defaults, so a missing
+# production identity prevents the build instead of selecting a mutable
+# dependency:
+#   BASE_IMAGE           glibc runtime base pinned by digest (name@sha256:...);
+#                        must provide /bin/sh, /bin/bash and useradd
+#   UNPACK_IMAGE         digest-pinned image with sha256sum and python3, used
+#                        only in the verification stage (not shipped)
+#   NATIVE_DIST_SHA256   SHA-256 of the verified Protos Native distribution
+#   NATIVE_DIST_VERSION  Protos Native version contained in the archive
+# Build context requirements (prepared before the build):
+#   dist-input/protos-native.zip   the verified Native distribution archive
+#   .prepared/data/                make prepare-assets BIND_ADDR=0.0.0.0 PORT=8080
+#                                  (container-private backend; never published
+#                                  directly: Traefik is the only ingress)
+#
+# Selecting the production artifact identity belongs to WEB016-E.
 
-USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+ARG BASE_IMAGE
+ARG UNPACK_IMAGE
 
-WORKDIR /workspace
-COPY package.json package-lock.json ./
-RUN npm ci && chown -R node:node /workspace/node_modules
-COPY . .
+FROM --platform=linux/amd64 ${UNPACK_IMAGE} AS unpack
+ARG BASE_IMAGE
+ARG UNPACK_IMAGE
+ARG NATIVE_DIST_SHA256
+ARG NATIVE_DIST_VERSION
+SHELL ["/bin/sh", "-eu", "-c"]
+RUN for image in "${BASE_IMAGE}" "${UNPACK_IMAGE}"; do case "$image" in *@sha256:????????????????????????????????????????????????????????????????) ;; \
+      *) echo "images must be pinned by sha256 digest" >&2; exit 1 ;; esac; done; \
+    case "${BASE_IMAGE}" in *@sha256:????????????????????????????????????????????????????????????????) ;; \
+      *) echo "BASE_IMAGE must be pinned by sha256 digest" >&2; exit 1 ;; esac; \
+    case "${NATIVE_DIST_SHA256}" in ????????????????????????????????????????????????????????????????) ;; \
+      *) echo "NATIVE_DIST_SHA256 is required" >&2; exit 1 ;; esac; \
+    test -n "${NATIVE_DIST_VERSION}" || { echo "NATIVE_DIST_VERSION is required" >&2; exit 1; }; \
+    case "${NATIVE_DIST_VERSION}" in *SNAPSHOT*) echo "A development SNAPSHOT is not a release" >&2; exit 1 ;; esac
 
+COPY dist-input/protos-native.zip /tmp/protos-native.zip
+RUN echo "${NATIVE_DIST_SHA256}  /tmp/protos-native.zip" | sha256sum -c - \
+    && mkdir -p /opt/protos \
+    && python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" /tmp/protos-native.zip /opt/protos \
+    && launcher="$(find /opt/protos -path '*/bin/protos' -type f | head -n 1)" \
+    && test -n "$launcher" && chmod 0755 "$launcher" \
+    && ln -s "$launcher" /opt/protos/protos
 
-FROM base AS build
-RUN npm run build
+FROM --platform=linux/amd64 ${BASE_IMAGE} AS production
+ARG NATIVE_DIST_SHA256
+ARG NATIVE_DIST_VERSION
+COPY --from=unpack /opt/protos /opt/protos
+RUN ln -s /opt/protos/protos /usr/local/bin/protos \
+    && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin protos-website
 
-FROM base AS dev
-USER node
-EXPOSE 4321
-CMD ["npm", "run", "dev"]
+WORKDIR /app
+COPY --chown=root:root package.toml protos.lock protos-runtime.lock.json ./
+COPY --chown=root:root Main ./Main
+COPY --chown=root:root Handler ./Handler
+COPY --chown=root:root Site ./Site
+# Package exports declared in package.toml must resolve; the test entries are
+# never started by the image and receive no grants.
+COPY --chown=root:root WebsiteTests ./WebsiteTests
+COPY --chown=root:root TransportTests ./TransportTests
+COPY --chown=root:root tests/native ./tests/native
+COPY --chown=root:root .prepared/data /data
+RUN chmod -R a-w /app /data
 
-FROM ghcr.io/nginx/nginx-unprivileged:1.30.6-alpine3.24@sha256:517607ae849a46afbd400616a783e4ead0290f52d20ccc0618ccea1a49362474 AS production
+LABEL org.opencontainers.image.title="Protos Website" \
+      org.opencontainers.image.description="Protos-native website service" \
+      io.protoslang.native.version="${NATIVE_DIST_VERSION}" \
+      io.protoslang.native.sha256="${NATIVE_DIST_SHA256}"
 
-# The official non-slim image includes the matching njs module.
-# No package installation is performed in this image.
-USER root
-RUN sed -i '1i load_module modules/ngx_http_js_module.so;' /etc/nginx/nginx.conf
-USER 101
-
-# Reuse the DNS resolvers provided by the container runtime.
-ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
-
-COPY --chown=101:0 server/github-release.js /etc/nginx/njs/github-release.js
-COPY --chown=101:0 server/github-announcements-core.js /etc/nginx/njs/github-announcements-core.js
-COPY --chown=101:0 server/github-announcements-service.js /etc/nginx/njs/github-announcements-service.js
-COPY --chown=101:0 server/github-announcements.js /etc/nginx/njs/github-announcements.js
-COPY --chown=101:0 server/github-project-status-core.js /etc/nginx/njs/github-project-status-core.js
-COPY --chown=101:0 server/github-project-status-service.js /etc/nginx/njs/github-project-status-service.js
-COPY --chown=101:0 server/github-project-status.js /etc/nginx/njs/github-project-status.js
-COPY --chown=101:0 server/github-document-revision-core.js /etc/nginx/njs/github-document-revision-core.js
-COPY --chown=101:0 server/github-document-revision-service.js /etc/nginx/njs/github-document-revision-service.js
-COPY --chown=101:0 server/github-document-revision.js /etc/nginx/njs/github-document-revision.js
-COPY --chown=101:0 server/github-document-source-core.js /etc/nginx/njs/github-document-source-core.js
-COPY --chown=101:0 server/github-document-source-service.js /etc/nginx/njs/github-document-source-service.js
-COPY --chown=101:0 server/github-document-catalog-core.js /etc/nginx/njs/github-document-catalog-core.js
-COPY --chown=101:0 server/github-document-catalog-service.js /etc/nginx/njs/github-document-catalog-service.js
-COPY --chown=101:0 server/github-document-catalog-cache.js /etc/nginx/njs/github-document-catalog-cache.js
-COPY --chown=101:0 server/github-document-catalog.js /etc/nginx/njs/github-document-catalog.js
-COPY --chown=101:0 server/nginx/default.conf.template /etc/nginx/templates/default.conf.template
-
-
-COPY --from=build --chown=101:0 /workspace/dist/ /usr/share/nginx/html/
-
-COPY --chown=101:0 server/github-document-content-cache.js /etc/nginx/njs/github-document-content-cache.js
-COPY --chown=101:0 server/github-document.js /etc/nginx/njs/github-document.js
-COPY --chown=101:0 server/ghcr-d064-core.js /etc/nginx/njs/ghcr-d064-core.js
-COPY --chown=101:0 server/ghcr-d064-service.js /etc/nginx/njs/ghcr-d064-service.js
-COPY --chown=101:0 server/ghcr-d064-publications-core.js /etc/nginx/njs/ghcr-d064-publications-core.js
-COPY --chown=101:0 server/ghcr-d064-publications-service.js /etc/nginx/njs/ghcr-d064-publications-service.js
-COPY --chown=101:0 server/ghcr-d064-publications-cache.js /etc/nginx/njs/ghcr-d064-publications-cache.js
-COPY --chown=101:0 server/ghcr-d064-content-cache.js /etc/nginx/njs/ghcr-d064-content-cache.js
-COPY --chown=101:0 server/ghcr-d064.js /etc/nginx/njs/ghcr-d064.js
-
+USER 10001:10001
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+
+CMD ["protos", "run", "--allow-network", "--allow-resolver", "--allow-timing", "--allow-clock", "--allow-filesystem=/data", "--service=service", "Main"]

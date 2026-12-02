@@ -1,0 +1,50 @@
+// Historical registry, sitemap and route registry tests
+
+Arrays: import("std:collections/array")
+A: import("./Assert.protos")
+Text: import("../../Site/Text.protos")
+LegacyRoutes: import("../../Site/LegacyRoutes.protos")
+Sitemap: import("../../Site/Sitemap.protos")
+Routes: import("../../Site/Routes.protos")
+
+tests: [
+    ["historical registry dispositions", () => {
+        A.equal(LegacyRoutes.lookup("/learn/examples/programs/hello-world/")[1], "protos/examples/hello-world.protos", "example mapping")
+        A.equal(LegacyRoutes.lookup("/learn/guide/source-style/")[1], "docs/guide/SOURCE_STYLE.md", "source style")
+        A.equal(LegacyRoutes.lookup("/reference/language/specification/")[1], "spec/PROTOS_LANGUAGE_SPEC.md", "spec mapping")
+        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/core/uint8/")[0], "retired", "fixed-width integer retired")
+        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/core/integer/")[1], "protos/lib/core/Integer.protos", "Integer is its own source")
+        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/math/")[0], "family-index", "family index")
+        A.equal(LegacyRoutes.lookup("/learn/tutorials/10-actors/")[0], "tutorial-index", "tutorial group")
+        A.equal(LegacyRoutes.lookup("/reference/standard-library/api/cli/commandline/")[1], "std:cli/command_line", "API identity")
+        A.equal(LegacyRoutes.lookup("/community/news/2026-09-13-perf006-complete/")[0], "retired", "article not redirected")
+        A.check(LegacyRoutes.lookup("/reference/standard-library/source/core/uint128/") == null, "no heuristics")
+        A.check(LegacyRoutes.lookup("/LEARN/guide/source-style/") == null, "no case folding")
+    }],
+    ["robots and sitemap", () => {
+        A.check(Text.contains(Sitemap.robots(), "Sitemap: https://www.protoslang.com/sitemap-index.xml"), "robots points to index")
+        A.check(Text.contains(Sitemap.index(), "https://www.protoslang.com/sitemap-0.xml"), "index lists sitemap-0")
+        catalog: {
+            entries: Array(
+                {
+                    family: "spec"
+                    path: "spec/A.md"
+                },
+                {
+                    family: "spec"
+                    path: "spec/AGENTS.md"
+                }
+            )
+        }
+        urls: Sitemap.urls(Array("/"), catalog)
+        A.check(Text.contains(urls, "https://www.protoslang.com/docs/document/spec/A.md"), "document URL")
+        A.check(!Text.contains(urls, "AGENTS.md"), "contributor instructions excluded")
+        A.check(!Text.contains(urls, "/api/"), "no API URLs")
+        A.check(!Text.contains(urls, "lastmod"), "no fabricated lastmod")
+    }],
+    ["route registry", () => {
+        A.check(Arrays.contains(Routes.fixedPublicPaths, "/reference/language/changelog/protos-spec-changelog-01300-01399/"), "changelog routes")
+        A.check(!Arrays.contains(Routes.fixedPublicPaths, "/api/live/release"), "API excluded from sitemap")
+        A.equal(Routes.apiPaths.size(), 8, "eight public APIs")
+    }]
+]

@@ -1,13 +1,21 @@
+# Local container validation only. The backend is bound to loopback; public
+# exposure is provided exclusively by the private Traefik ingress (WEB016-E).
 services:
   site:
     build:
       context: .
-      target: dev
+      target: production
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:?set BASE_IMAGE to a digest-pinned glibc image}
+        UNPACK_IMAGE: ${UNPACK_IMAGE:?set UNPACK_IMAGE to a digest-pinned image}
+        NATIVE_DIST_SHA256: ${NATIVE_DIST_SHA256:?set the verified Native distribution SHA-256}
+        NATIVE_DIST_VERSION: ${NATIVE_DIST_VERSION:?set the Native distribution version}
+    platform: linux/amd64
+    read_only: true
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "4321:4321"
-    volumes:
-      - .:/workspace
-      - protos_node_modules:/workspace/node_modules
-
-volumes:
-  protos_node_modules:
+      - "127.0.0.1:18080:8080"

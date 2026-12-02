@@ -1,10 +1,23 @@
 name: Publish production image
 
+# WEB016-C/D image contract. Publication is manual and gated: the Native
+# artifact identity, base images and approval are selected in WEB016-E.
+# This workflow never deploys or cuts over the website.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+    inputs:
+      native_dist_version:
+        description: Published Protos Native release version (no SNAPSHOT)
+        required: true
+      native_dist_sha256:
+        description: SHA-256 of the Native linux-x86_64 distribution archive
+        required: true
+      base_image:
+        description: Digest-pinned glibc runtime base image (name@sha256:...)
+        required: true
+      unpack_image:
+        description: Digest-pinned verification-stage image (name@sha256:...)
+        required: true
 
 permissions:
   contents: read
@@ -20,12 +33,47 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    # Explicit WEB016-E approval gate (repository variable).
+    if: ${{ vars.WEB016E_PUBLICATION_APPROVED == 'true' }}
 
     steps:
       - name: Checkout website repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Validate artifact identity inputs
+        env:
+          VERSION: ${{ inputs.native_dist_version }}
+          SHA256: ${{ inputs.native_dist_sha256 }}
+          BASE_IMAGE: ${{ inputs.base_image }}
+          UNPACK_IMAGE: ${{ inputs.unpack_image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version" >&2; exit 1; }
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid SHA-256" >&2; exit 1; }
+          [[ "$BASE_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "Base image must be digest-pinned" >&2; exit 1; }
+          [[ "$UNPACK_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "Unpack image must be digest-pinned" >&2; exit 1; }
+
+      - name: Fetch and verify the Native distribution
+        env:
+          VERSION: ${{ inputs.native_dist_version }}
+          SHA256: ${{ inputs.native_dist_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-input
+          url="https://github.com/guillermomolina/protos/releases/download/v${VERSION}/protos-${VERSION}-native-linux-x86_64.zip"
+          curl -fsSL --proto '=https' -o dist-input/protos-native.zip "$url"
+          echo "${SHA256}  dist-input/protos-native.zip" | sha256sum -c -
+
+      - name: Prepare website data
+        shell: bash
+        run: |
+          set -euo pipefail
+          make prepare BIND_ADDR=0.0.0.0 PORT=8080
+          test -f .prepared/data/inventory.json
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
@@ -55,10 +103,15 @@ jobs:
         with:
           context: .
           target: production
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BASE_IMAGE=${{ inputs.base_image }}
+            UNPACK_IMAGE=${{ inputs.unpack_image }}
+            NATIVE_DIST_SHA256=${{ inputs.native_dist_sha256 }}
+            NATIVE_DIST_VERSION=${{ inputs.native_dist_version }}
 
       - name: Record immutable production reference
         env:
@@ -75,7 +128,7 @@ jobs:
           immutable_ref="${IMAGE_NAME}@${DIGEST}"
 
           {
-            echo "### WEB001-H production image"
+            echo "### WEB016 production image (not deployed)"
             echo
             echo '```text'
             echo "$immutable_ref"
@@ -88,17 +141,16 @@ jobs:
 
           echo "IMMUTABLE_IMAGE_REF=$immutable_ref" >> "$GITHUB_ENV"
 
-      - name: Verify public immutable manifest
+      - name: Verify anonymous readability and image architecture
         shell: bash
         run: |
           set -euo pipefail
 
           docker logout ghcr.io
 
-          manifest_file="$(mktemp)"
           found=0
           for attempt in $(seq 1 12); do
-            if docker buildx imagetools inspect --raw "$IMMUTABLE_IMAGE_REF" > "$manifest_file"; then
+            if docker pull --platform linux/amd64 "$IMMUTABLE_IMAGE_REF" >/dev/null; then
               found=1
               break
             fi
@@ -106,37 +158,17 @@ jobs:
           done
 
           if [[ "$found" != 1 ]]; then
-            echo "Published manifest is not anonymously readable: $IMMUTABLE_IMAGE_REF" >&2
+            echo "Published image is not anonymously readable: $IMMUTABLE_IMAGE_REF" >&2
             exit 1
           fi
 
-          python3 - "$manifest_file" <<'PY'
-          import json
-          import sys
+          # The architecture is read from the pulled image configuration, not
+          # inferred from the manifest shape.
+          os_arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMMUTABLE_IMAGE_REF")"
+          if [[ "$os_arch" != "linux/amd64" ]]; then
+            echo "Unexpected image platform: $os_arch" >&2
+            exit 1
+          fi
 
-          with open(sys.argv[1], "r", encoding="utf-8") as stream:
-              index = json.load(stream)
-
-          platforms = {
-              (
-                  manifest.get("platform", {}).get("os"),
-                  manifest.get("platform", {}).get("architecture"),
-              )
-              for manifest in index.get("manifests", [])
-          }
-
-          required = {
-              ("linux", "amd64"),
-              ("linux", "arm64"),
-          }
-
-          missing = required - platforms
-          if missing:
-              raise SystemExit(
-                  "Published image is missing required platforms: "
-                  + ", ".join("%s/%s" % pair for pair in sorted(missing))
-              )
-
-          print("ANONYMOUS_GHCR_READ: PASS")
-          print("PUBLISHED_PLATFORMS: PASS linux/amd64 linux/arm64")
-          PY
+          echo "ANONYMOUS_GHCR_READ: PASS"
+          echo "IMAGE_CONFIGURATION_PLATFORM: PASS $os_arch"

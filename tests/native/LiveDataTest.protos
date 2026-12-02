@@ -1,0 +1,41 @@
+// Release, announcements and project-status normalization over fixtures
+
+A: import("./Assert.protos")
+F: import("./Fixtures.protos")
+Json: import("../../Site/Json.protos")
+Releases: import("../../Site/Releases.protos")
+Announcements: import("../../Site/Announcements.protos")
+ProjectStatus: import("../../Site/ProjectStatus.protos")
+
+tests: [
+    ["latest published prerelease selection", () => {
+        selected: Releases.normalize(Json.parseBytes(F.releases, 524288))
+        A.equal(selected.version, "0.4.2", "newest prerelease, stable release ignored")
+        A.equal(selected.native.url, "https://github.com/guillermomolina/protos/releases/download/v0.4.2/protos-0.4.2-native-linux-x86_64.zip", "native asset")
+        invalid: A.utf8("[" + F.releaseJson("0.4.1", "2026-02-30T00:00:00Z", true) + "]")
+        A.check(Releases.normalize(Json.parseBytes(invalid, 524288)) == null, "invalid date refused")
+        A.check(!Releases.validTag("v0.4.264-SNAPSHOT"), "SNAPSHOT is not a release tag")
+    }],
+    ["announcements feed", () => {
+        result: Announcements.normalize(F.atom)
+        A.check(result.ok, "admitted")
+        A.equal(result.entries.size(), 2, "foreign link excluded")
+        A.equal(result.entries[0].title, "Newer", "newest first")
+        A.equal(result.entries[1].summary, "Hello world", "markup reduced to text")
+        A.check(!Announcements.normalize(A.utf8("<!DOCTYPE x><feed xmlns=\"http://www.w3.org/2005/Atom\"/>")).ok, "DTD refused")
+        A.check(!Announcements.normalize(A.utf8("<feed xmlns=\"urn:other\"/>")).ok, "wrong namespace")
+        A.equal(Announcements.stripMarkup("a<scr"), "a ", "short trailing suffix is safe")
+    }],
+    ["issues sample excludes pull requests", () => {
+        result: ProjectStatus.normalizeIssues(Json.parseBytes(F.issues, 786432))
+        A.check(result.ok, "admitted")
+        A.equal(result.entries.size(), 2, "pull request excluded")
+        A.equal(result.entries[0].href, "https://github.com/guillermomolina/protos/issues/1", "decimal link")
+    }],
+    ["workflow runs validation", () => {
+        valid: ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(1, "completed", "success"), F.run(2, "in_progress", null))), 786432))
+        A.equal(valid.entries.size(), 2, "valid runs")
+        A.check(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(3, "in_progress", "success"))), 786432)).ok, "conclusion before completion")
+        A.check(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(4, "unknown", null))), 786432)).ok, "unknown status")
+    }]
+]

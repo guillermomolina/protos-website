@@ -1,8 +1,0 @@
-{
-  "schemaVersion": 1,
-  "repository": "https://github.com/guillermomolina/protos-vscode-extension.git",
-  "revision": "82ceb83872b3ef25362b4b817352b088d21cee59",
-  "canonicalPaths": [
-    "syntaxes/protos.tmLanguage.json"
-  ]
-}

@@ -1,0 +1,108 @@
+// Snapshot, recursive tree and document admission tests
+
+Arrays: import("std:collections/array")
+A: import("./Assert.protos")
+F: import("./Fixtures.protos")
+Acc: import("../../Site/ArrayAccumulator.protos")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+Catalog: import("../../Site/Catalog.protos")
+Documents: import("../../Site/Documents.protos")
+Config: import("../../Site/Config.protos")
+
+snapshot: Catalog.normalizeCommit(Json.parseBytes(F.commit, 1048576))
+
+item: (path, type, mode, sha, size) => {
+    "{\"path\":\"" + path + "\",\"type\":\"" + type + "\",\"mode\":\"" + mode + "\",\"sha\":\"" + sha + "\",\"size\":" + Text.decimal(size) + "}"
+}
+
+tree: (sha, truncated, items) => {
+    A.utf8("{\"sha\":\"" + sha + "\",\"truncated\":" + (if(truncated) { "true" } else { "false" }) + ",\"tree\":[" + Text.join(items, ",") + "]}")
+}
+
+many: (count, prefix) => {
+    acc: Acc.create()
+    index: 0
+    while(index < count) {
+        Acc.append(acc, item(prefix + Text.decimal(index) + ".md", "blob", "100644", F.blobSha, 1))
+        index = index + 1
+    }
+    Acc.finish(acc)
+}
+
+tests: [
+    ["commit fixture normalization", () => {
+        A.check(snapshot != null, "snapshot")
+        A.equal(snapshot.treeSha, F.treeSha, "tree identity")
+        A.check(Catalog.normalizeCommit(Json.parseBytes(A.utf8("{\"sha\":\"x\"}"), 1024)) == null, "invalid commit")
+    }],
+    ["tree fixture admission", () => {
+        result: Catalog.admitTree(snapshot, F.tree)
+        A.check(result.ok, "admitted")
+        A.equal(result.catalog.entries.size(), 2, "symlink and tree entries excluded")
+        A.equal(result.catalog.entries[0].path, "protos/examples/hello-world.protos", "sorted by path")
+        A.check(Catalog.entryFor(result.catalog, "spec/protos_language_spec.md") == null, "exact case")
+    }],
+    ["truncated and wrong identity", () => {
+        items: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1))
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, true, items)).reason, "tree-truncated", "truncated")
+        A.equal(Catalog.admitTree(snapshot, tree(A.repeat("9", 40), false, items)).reason, "tree-identity", "wrong tree")
+    }],
+    ["entry and document bounds", () => {
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxTreeEntries + 1, "x/"))).reason, "tree-entries", "16385 entries")
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxDocuments + 1, "spec/D"))).reason, "catalog-over-limit", "1025 documents")
+    }],
+    ["duplicates, modes, identities and unsafe paths", () => {
+        duplicate: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1), item("spec/A.md", "blob", "100644", F.blobSha, 1))
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, duplicate)).reason, "tree-duplicate", "duplicate")
+        badSha: Array(item("spec/A.md", "blob", "100644", "XYZ", 10))
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, badSha)).reason, "tree-blob-identity", "bad sha")
+        submodule: Array(item("spec/S.md", "commit", "160000", F.blobSha, 1), item("spec/A.md", "blob", "100644", F.blobSha, 1))
+        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, submodule)).catalog.entries.size(), 1, "submodule not a source")
+        A.check(Catalog.classify("spec/../secret.md") == null, "traversal")
+        A.check(Catalog.classify("spec/.hidden.md") == null, "hidden")
+        A.check(Catalog.classify("spec/a.txt") == null, "extension")
+        A.check(Catalog.classify("docs/guide/x.protos") == null, "guide admits .md only")
+    }],
+    ["oversized source excluded, navigation policy separate", () => {
+        items: Array(item("spec/BIG.md", "blob", "100644", F.blobSha, Config.documents.maxSourceBytes + 1),
+            item("spec/AGENTS.md", "blob", "100644", F.blobSha, 1), item("spec/PROTOS_SPEC_CHANGELOG.md", "blob", "100644", F.blobSha, 1))
+        result: Catalog.admitTree(snapshot, tree(F.treeSha, false, items))
+        A.check(Catalog.entryFor(result.catalog, "spec/BIG.md") == null, "over 524288 bytes")
+        A.equal(result.catalog.entries.size(), 2, "contributor files admitted as sources")
+        result.catalog.entries.each((entry) => { A.check(!Catalog.isPublicNavigation(entry), "excluded from navigation") })
+    }],
+    ["raw source normalization", () => {
+        catalog: Catalog.admitTree(snapshot, F.tree).catalog
+        descriptor: Documents.select(catalog, "spec/PROTOS_LANGUAGE_SPEC.md")
+        A.equal(descriptor.rawUrl, "https://raw.githubusercontent.com/guillermomolina/protos/" + F.revision + "/spec/PROTOS_LANGUAGE_SPEC.md", "raw URL from revision and path")
+        A.check(Documents.normalize(descriptor, 200, A.utf8(F.source)).ok, "exact length")
+        A.check(!Documents.normalize(descriptor, 200, A.utf8("short")).ok, "wrong length")
+        A.check(!Documents.normalize(descriptor, 404, A.utf8(F.source)).ok, "status")
+        A.equal(Documents.select(catalog, "spec/OTHER.md").error, 404, "not in catalog")
+        A.equal(Documents.selectRelative(catalog, "guide", "PROTOS_LANGUAGE_SPEC.md").error, 404, "wrong family/path")
+    }],
+    ["source fidelity and representative large source", () => {
+        entry: (path, size) => {
+            {
+                family: "spec"
+                path: path
+                relative: Text.slice(path, 5, path.size())
+                type: "blob"
+                blobSha: F.blobSha
+                size: size
+            }
+        }
+        catalog: {
+            revision: F.revision
+            treeSha: F.treeSha
+            entries: Array(entry("spec/B.md", 7), entry("spec/E.md", 4), entry("spec/N.md", 3), entry("spec/L.md", 259502))
+        }
+        withBom: Documents.normalize(Documents.select(catalog, "spec/B.md"), 200, A.bytes(Array(239, 187, 191, 97, 13, 10, 98)))
+        A.check(withBom.ok, "BOM, CRLF admitted")
+        A.equal(withBom.document.content.size(), 5, "initial U+FEFF kept as content")
+        A.check(Documents.normalize(Documents.select(catalog, "spec/E.md"), 200, A.bytes(Array(240, 159, 152, 128))).ok, "supplementary")
+        A.check(!Documents.normalize(Documents.select(catalog, "spec/N.md"), 200, A.bytes(Array(97, 255, 98))).ok, "invalid UTF-8")
+        A.check(Documents.normalize(Documents.select(catalog, "spec/L.md"), 200, A.utf8(A.repeat("x", 259502))).ok, "259502-byte source")
+    }]
+]

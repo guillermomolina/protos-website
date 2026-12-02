@@ -1,0 +1,11 @@
+manifest-version = 1
+
+[package]
+id = "protos-website"
+version = "1.0.0"
+
+[exports]
+Main = "Main"
+Handler = "Handler"
+WebsiteTests = "WebsiteTests"
+TransportTests = "TransportTests"

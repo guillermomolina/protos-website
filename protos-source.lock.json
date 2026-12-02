@@ -1,16 +1,11 @@
 {
-  "schemaVersion": 1,
-  "repository": "https://github.com/guillermomolina/protos.git",
-  "revision": "9c56aba2c8b84a9c44440cb361db85b53fcf30b4",
-  "canonicalPaths": [
-    "README.md",
-    "docs/guide",
-    "spec",
-    "protos/tutorials",
-    "protos/examples",
-    "protos/lib",
-    "LICENSE.TXT",
-    "pom.xml",
-    "src/main"
-  ]
+  "schemaVersion": 2,
+  "repository": "guillermomolina/protos",
+  "documentation": {
+    "selector": "development",
+    "ref": "main",
+    "resolution": "runtime",
+    "note": "Canonical documents are resolved at runtime to one exact commit and tree; the served revision is shown on every page. No documentation revision is locked by the website."
+  },
+  "runtimeDependency": "protos-runtime.lock.json"
 }

@@ -1,0 +1,155 @@
+// Markdown projection tests - node kinds, link policy, heading identities,
+// inert HTML, source fidelity and the complete-page boundary.
+
+Html: import("std:html")
+A: import("./Assert.protos")
+Text: import("../../Site/Text.protos")
+Markdown: import("../../Site/Markdown.protos")
+Render: import("../../Site/Render.protos")
+Config: import("../../Site/Config.protos")
+
+catalog: {
+    revision: A.repeat("a", 40)
+    treeSha: A.repeat("b", 40)
+    entries: Array(
+        {
+            family: "spec"
+            path: "spec/AGENTS.md"
+            relative: "AGENTS.md"
+            type: "blob"
+            blobSha: A.repeat("c", 40)
+            size: 1
+        },
+        {
+            family: "guide"
+            path: "docs/guide/intro.md"
+            relative: "intro.md"
+            type: "blob"
+            blobSha: A.repeat("d", 40)
+            size: 1
+        }
+    )
+}
+
+html: (source) => {
+    ctx: Markdown.makeContext("spec/AGENTS.md", catalog.revision, catalog)
+    Html.render(Markdown.render(source, ctx).node, limits: %{ "maxOutputBytes": 4194304 })
+}
+
+lines: (...parts) => { Text.join(parts, "\n") }
+has: (text, needle) => { Text.contains(text, needle) }
+
+headingIds: (source) => {
+    ctx: Markdown.makeContext("spec/AGENTS.md", catalog.revision, catalog)
+    rendered: Markdown.render(source, ctx)
+    Arrays.map(rendered.headings, (heading) => { heading.id })
+}
+
+Arrays: import("std:collections/array")
+
+tests: [
+    ["headings, emphasis, tables and Protos fences", () => {
+        out: html(lines("# Heading", "", "**Strong** and *emphasis*", "", "| A | B |", "| - | - |", "| 1 | 2 |", "", "```protos", "value: 1", "```"))
+        A.check(has(out, "<h1 id=\"heading\">Heading</h1>"), "h1 with id")
+        A.check(has(out, "<strong>Strong</strong>"), "strong")
+        A.check(has(out, "<em>emphasis</em>"), "em")
+        A.check(has(out, "<table>") && has(out, "<thead>") && has(out, "<tbody>"), "table sections")
+        A.check(has(out, "language-protos"), "protos code class")
+    }],
+    ["all block and inline kinds", () => {
+        out: html(lines(
+            "Para one", "soft", "hard  ", "break", "",
+            "---", "",
+            "> quote", "",
+            "3. three", "4. four", "",
+            "- tight", "- list", "",
+            "- loose", "", "- list", "",
+            "- [x] done", "- [ ] open", "",
+            "    indented code", "",
+            "<div>block</div>", "",
+            "`span` ~~gone~~ <b>inline</b> ![alt text](https://example.com/x.png)",
+            "",
+            "| L | C | R |", "|:--|:-:|--:|", "| 1 | 2 | 3 |"))
+        A.check(has(out, "<hr"), "thematic break")
+        A.check(has(out, "<blockquote>"), "blockquote")
+        A.check(has(out, "<ol start=\"3\">"), "ordered start")
+        A.check(has(html(lines("- tight", "- list")), "<li>tight</li>"), "tight list")
+        A.check(has(html(lines("- loose", "", "- list")), "<li><p>loose</p></li>"), "loose list")
+        A.check(has(out, "type=\"checkbox\"") && has(out, "disabled"), "disabled task checkboxes")
+        A.check(has(out, "checked"), "completed task")
+        A.check(has(out, "<br"), "hard break")
+        A.check(has(out, "&lt;div&gt;block&lt;/div&gt;"), "inert html block")
+        A.check(has(out, "&lt;b&gt;inline&lt;/b&gt;"), "inert inline html")
+        A.check(has(out, "<code>span</code>"), "code span")
+        A.check(has(out, "<del>gone</del>"), "strikethrough")
+        A.check(has(out, "alt text") && !has(out, "<img"), "image as alt text")
+        A.check(has(out, "align=\"center\"") && has(out, "align=\"right\""), "alignments")
+    }],
+    ["nested lists", () => {
+        A.check(has(html(lines("- a", "  - b", "    - c")), "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>"), "nested")
+    }],
+    ["hostile HTML and unsafe schemes stay inert", () => {
+        out: html(lines("<script>alert(1)</script>", "", "<img src=\"x\" onerror=\"alert(1)\">", "", "[bad](javascript:alert(1))", "", "[data](data:text/html,x)"))
+        A.check(!has(out, "<script"), "no script element")
+        A.check(!has(out, "<img"), "no img element")
+        A.check(!has(out, "href=\"javascript:"), "javascript refused")
+        A.check(!has(out, "href=\"data:"), "data refused")
+        A.check(has(out, "bad"), "link text preserved")
+    }],
+    ["relative link resolution through std:uri", () => {
+        A.check(has(html("[Guide](../docs/guide/intro.md#start)"), "href=\"/docs/document/docs/guide/intro.md#start\""), "catalog route with fragment")
+        A.check(has(html("[License](../LICENSE.TXT)"), "https://github.com/guillermomolina/protos/blob/" + catalog.revision + "/LICENSE.TXT"), "exact-revision GitHub link")
+        A.check(!has(html("[Q](AGENTS.md?ref=main) [Up](../../../x.md) [P](a%2Fb.md)"), "<a "), "query, escape and percent refused")
+        A.check(has(html("[Official](https://example.com/docs)"), "href=\"https://example.com/docs\""), "https admitted")
+        A.check(!has(html("[Cred](https://user@example.com/)"), "<a "), "credentials refused")
+    }],
+    ["heading identities", () => {
+        ids: headingIds(lines("## Intro", "## Intro", "## What's `new`?", "## Año próximo", "## ¿Qué?", "## !!!"))
+        A.equal(ids[0], "intro", "first")
+        A.equal(ids[1], "intro-1", "collision")
+        A.equal(ids[2], "whats-new", "punctuation and code span")
+        A.equal(ids[3], "año-próximo", "non-ASCII preserved")
+        A.equal(ids[4], "¿qué", "non-ASCII punctuation preserved, ASCII punctuation dropped")
+        A.equal(ids[5], "section", "empty slug fallback")
+    }],
+    ["Unicode, CR and NUL presentation", () => {
+        A.check(has(html("line one\r\nline two"), "line one"), "CRLF source renders")
+        nul: A.decode(Array(97, 0, 98))
+        A.check(Text.contains(Markdown.presentText(nul), A.decode(Array(226, 144, 128))), "visible NUL replacement")
+        A.check(has(html("Año " + A.decode(Array(240, 159, 152, 128))), "Año"), "Unicode text")
+    }],
+    ["front matter is metadata, not content", () => {
+        meta: Markdown.frontMatter("---\ntitle: \"T\"\ndescription: D\n---\n\n# Body\n")
+        A.equal(meta.title, "T", "title")
+        A.equal(meta.description, "D", "description")
+        A.check(!Text.contains(meta.body, "title:"), "body separated")
+    }],
+    ["complete-page bound and shell boundary", () => {
+        shell: {
+            headStart: "<!doctype html><html><head>"
+            headEnd: "</head>"
+            bodyStart: "<body>"
+            bodyEnd: "</body></html>"
+        }
+        model: {
+            title: "<script>t</script>"
+            description: "d"
+            canonicalPath: "/x/"
+            indexable: true
+            body: Html.p("ok")
+        }
+        result: Render.page(shell, model)
+        A.check(result.ok, "page rendered")
+        text: Text.decodeUtf8(result.bytes)
+        A.check(!Text.contains(text, "<script>t"), "title escaped")
+        A.check(Text.contains(text, "https://www.protoslang.com/x/"), "fixed canonical origin")
+        huge: {
+            title: "t"
+            description: "d"
+            canonicalPath: "/x/"
+            indexable: true
+            body: Html.p(A.repeat("x", Config.documents.maxPageBytes))
+        }
+        A.check(!Render.page(shell, huge).ok, "complete page limit enforced")
+    }]
+]

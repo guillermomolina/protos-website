@@ -1,0 +1,140 @@
+// Accumulator, text, JSON-number and Map contract tests
+
+Arrays: import("std:collections/array")
+JSON: import("std:json/json")
+A: import("./Assert.protos")
+Acc: import("../../Site/ArrayAccumulator.protos")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+
+accumulate: (count) => {
+    acc: Acc.create()
+    index: 0
+    while(index < count) {
+        Acc.append(acc, index)
+        index = index + 1
+    }
+    Acc.finish(acc)
+}
+
+bom: A.decode(Array(239, 187, 191))
+replacementChar: A.decode(Array(239, 191, 189))
+emoji: A.decode(Array(240, 159, 152, 128))
+
+tests: [
+    ["accumulator: empty, singleton and merge boundaries", () => {
+        A.equal(Acc.finish(Acc.create()).size(), 0, "empty")
+        A.equal(accumulate(1)[0], 0, "singleton")
+        Array(2, 3, 4, 7, 8, 9, 16, 17, 100).each((count) => {
+            values: accumulate(count)
+            A.equal(values.size(), count, "size across merge levels")
+            ordered: true
+            index: 0
+            while(index < count) {
+                if(values[index] != index) { ordered = false }
+                index = index + 1
+            }
+            A.check(ordered, "insertion order preserved")
+        })
+    }],
+    ["accumulator: references and snapshots", () => {
+        record: {
+            value: 1
+        }
+        acc: Acc.create()
+        Acc.append(acc, record)
+        first: Acc.finish(acc)
+        Acc.append(acc, record)
+        second: Acc.finish(acc)
+        A.equal(first.size(), 1, "earlier snapshot unchanged")
+        A.equal(second.size(), 2, "later snapshot")
+        record.value = 2
+        A.equal(second[1].value, 2, "same object reference")
+    }],
+    ["text: slicing, searching and Unicode", () => {
+        A.equal(Text.slice("", 0, 0), "", "empty slice")
+        A.check(A.signals(() => { Text.slice("ab", 1, 3) }), "out of range slice signals")
+        mixed: "a" + emoji + "b"
+        A.equal(mixed.size(), 3, "scalar size")
+        A.equal(Text.slice(mixed, 1, 2), emoji, "supplementary scalar preserved")
+        A.equal(Text.slice(bom + "x", 0, 1), bom, "initial U+FEFF preserved by slice")
+        A.equal(Text.slice("a" + replacementChar, 1, 2), replacementChar, "U+FFFD preserved")
+        A.equal(Text.indexOf("abcabc", "c", 3), 5, "search from start")
+        A.equal(Text.indexOf("abc", "z", 0), 0 - 1, "absent")
+        A.equal(Text.indexOf("abc", "", 1), 1, "empty needle")
+        A.check(!Text.startsWith("ab", "abc"), "prefix longer than source")
+        A.check(!Text.endsWith("ab", "zab"), "suffix longer than source")
+        A.check(Text.endsWith("abc", "bc"), "suffix")
+    }],
+    ["text: split, join, replace and trimming", () => {
+        fields: Text.split(",a,,b,", ",")
+        A.equal(fields.size(), 5, "empty leading, interior and trailing fields")
+        A.equal(fields[0], "", "leading")
+        A.equal(fields[2], "", "interior")
+        A.equal(Text.join(fields, ","), ",a,,b,", "join inverse")
+        A.check(A.signals(() => { Text.split("a", "") }), "empty delimiter rejected")
+        A.equal(Text.replaceAll("aaa", "aa", "b"), "ba", "non-overlapping")
+        A.check(A.signals(() => { Text.replaceAll("a", "", "b") }), "empty needle rejected")
+        A.equal(Text.trimAscii(" \t\r\nx y\n"), "x y", "ASCII whitespace")
+        A.equal(Text.trimAscii(replacementChar), replacementChar, "non-ASCII kept")
+        A.equal(Text.lowerAscii("ÀBc-Z"), "Àbc-z", "ASCII-only lowering")
+        A.equal(Text.repeat("ab", 3), "ababab", "repeat")
+        crlf: "a\r\nb\rc\n"
+        A.equal(Text.split(crlf, "\r\n").size(), 2, "CRLF preserved as text")
+    }],
+    ["text: decimal, parsing and hexadecimal", () => {
+        A.equal(Text.decimal(0), "0", "zero")
+        A.equal(Text.decimal(0 - 42), "-42", "negative")
+        A.equal(Text.decimal(9007199254740993), "9007199254740993", "large Integer")
+        A.equal(Text.parseUnsignedDecimal("120", null), 120, "digits")
+        A.check(Text.parseUnsignedDecimal("12a", null) == null, "malformed")
+        A.check(Text.parseUnsignedDecimal("", null) == null, "empty")
+        A.check(Text.parseUnsignedDecimal("1000", 999) == null, "bound enforced while parsing")
+        all: Encoding.Latin1.encode("")
+        octet: 0
+        while(octet < 256) {
+            all.add(octet)
+            octet = octet + 1
+        }
+        hex: Text.hexadecimal(all)
+        A.equal(hex.size(), 512, "two digits per octet")
+        A.equal(Text.slice(hex, 0, 4), "0001", "low octets")
+        A.equal(Text.slice(hex, 508, 512), "feff", "high octets")
+        A.equal(Text.sha256Hex(Encoding.Latin1.encode("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of empty Bytes")
+    }],
+    ["UTF-8 boundaries", () => {
+        A.check(Text.decodeUtf8(A.bytes(Array(255, 254))) == null, "malformed rejected")
+        A.equal(Text.decodeUtf8(A.bytes(Array(239, 191, 189))), replacementChar, "legitimate U+FFFD")
+        A.equal(Text.decodeUtf8(A.bytes(Array(239, 187, 191, 120))), "x", "format policy consumes BOM")
+        A.equal(Text.decodeExact(A.bytes(Array(239, 187, 191, 120))), bom + "x", "source fidelity keeps BOM")
+        A.equal(Text.utf16Units(emoji), 2, "UTF-16 units")
+    }],
+    ["JSON numeric node shape and exact integers", () => {
+        A.equal(Json.integer(JSON.number(12, 2), 0, 100000), 1200, "positive exponent")
+        A.equal(Json.integer(JSON.number(1200, 0 - 2), 0, 100), 12, "negative exponent by exact division")
+        A.check(Json.integer(JSON.number(125, 0 - 1), 0, 100) == null, "non-integral")
+        A.equal(Json.integer(JSON.number(0 - 50, 0 - 1), 0 - 10, 10), 0 - 5, "negative result admitted")
+        A.check(Json.integer(JSON.number(1, 18), 0, 1000) == null, "magnitude bound")
+        node: JSON.parse("{\"present\":null}")
+        A.check(Json.isNull(Json.field(node, "present")), "present null")
+        A.check(Json.field(node, "absent") == null, "absent field")
+    }],
+    ["Map contracts", () => {
+        map: Map()
+        A.check(A.signals(() => { map["missing"] }), "missing key signals")
+        A.equal(map.atIfAbsent("missing", () => { 7 }), 7, "atIfAbsent")
+        map["k"] = 1
+        map.remove("k")
+        A.check(!map.containsKey("k"), "remove")
+    }],
+    ["errors without a message slot are failures", () => {
+        A.check(A.signals(() => { Error().signal() }), "bare Error signaled")
+    }],
+    ["Arrays copy operations", () => {
+        values: Array(3, 1, 2)
+        sorted: Arrays.sort(values, (left, right) => { left < right })
+        A.equal(sorted[0], 1, "sorted copy")
+        A.equal(values[0], 3, "source unchanged")
+        A.equal(Arrays.append(values, 4).size(), 4, "append copy")
+    }]
+]

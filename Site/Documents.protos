@@ -1,0 +1,108 @@
+// Canonical source authorization and normalization
+//
+// A document is fetchable only when the captured catalog admits exactly one
+// regular blob for the exact path. The raw URL is built solely from the
+// catalog revision and admitted path. The Git blob SHA is GitHub's declared
+// identity; it is carried as identity and cache key, never recomputed.
+
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Catalog: import("./Catalog.protos")
+
+raw: "https://raw.githubusercontent.com/guillermomolina/protos"
+github: "https://github.com/guillermomolina/protos"
+
+notFound: () => {
+    {
+        error: 404
+    }
+}
+
+select: (catalog, path) => {
+    if(Catalog.classify(path) == null) { ^notFound() }
+    entry: Catalog.entryFor(catalog, path)
+    if(entry == null || entry.type != "blob" || !Http.isLowerHex(entry.blobSha, 40)) { ^notFound() }
+    if(entry.size < 0 || entry.size > Config.documents.maxSourceBytes) { ^notFound() }
+    {
+        error: null
+        repository: Catalog.repository
+        revision: catalog.revision
+        treeSha: catalog.treeSha
+        family: entry.family
+        relative: entry.relative
+        path: path
+        blobSha: entry.blobSha
+        size: entry.size
+        contentKind: if(Text.endsWith(path, ".md")) { "markdown" } else { "protos" }
+        rawUrl: raw + "/" + catalog.revision + "/" + path
+        sourceUrl: github + "/blob/" + catalog.revision + "/" + path
+    }
+}
+
+selectRelative: (catalog, familyName, relative) => {
+    path: Catalog.canonicalPath(familyName, relative)
+    if(path == null) { ^notFound() }
+    select(catalog, path)
+}
+
+cacheKey: (descriptor) => {
+    "source:" + descriptor.revision + ":" + descriptor.path + ":" + descriptor.blobSha
+}
+
+// Requires HTTP 200, the exact declared byte length and strict UTF-8.
+// Decoding preserves every scalar, including an initial U+FEFF, legitimate
+// U+FFFD, CR, LF and CRLF; nothing is normalized.
+normalize: (descriptor, status, bodyBytes) => {
+    failed: {
+        ok: false
+    }
+    if(status != 200 || bodyBytes == null) { ^failed }
+    if(bodyBytes.size() != descriptor.size || bodyBytes.size() > Config.documents.maxSourceBytes) { ^failed }
+    text: Text.decodeExact(bodyBytes)
+    if(text == null) { ^failed }
+    {
+        ok: true
+        document: {
+            schemaVersion: 1
+            kind: "canonical-document"
+            repository: descriptor.repository
+            revision: descriptor.revision
+            treeSha: descriptor.treeSha
+            family: descriptor.family
+            path: descriptor.path
+            blobSha: descriptor.blobSha
+            sourceUrl: descriptor.sourceUrl
+            contentKind: descriptor.contentKind
+            content: text
+            bytes: bodyBytes.size()
+        }
+    }
+}
+
+documentNode: (document) => {
+    if(document == null) { ^Json.nul() }
+    Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("canonical-document")),
+        Array("repository", Json.str(document.repository)),
+        Array("revision", Json.str(document.revision)),
+        Array("treeSha", Json.str(document.treeSha)),
+        Array("family", Json.str(document.family)),
+        Array("path", Json.str(document.path)),
+        Array("sourceUrl", Json.str(document.sourceUrl)),
+        Array("contentKind", Json.str(document.contentKind)),
+        Array("content", Json.str(document.content))
+    ))
+}
+
+documentEnvelope: (state, snapshot, document) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str("documentation-document")),
+        Array("state", Json.str(state)),
+        Array("snapshot", Catalog.snapshotNode(snapshot)),
+        Array("document", documentNode(document))
+    )))
+}

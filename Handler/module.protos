@@ -1,0 +1,14 @@
+// HTTP Worker factory (package export `Handler`)
+//
+// `makeHandler` is invoked exactly once per HTTP Worker by the Standard
+// Library HTTP Host. It captures the transferred RootActor reference and
+// creates Worker-local state: route dispatcher, rendered-page cache, catalog
+// and D064 model copies. It receives no capability and creates no outbound
+// HTTP client.
+
+Routes: import("../Site/Routes.protos")
+
+this.makeHandler: (initialization) => {
+    worker: Routes.makeWorker(initialization.data)
+    Routes.makeDispatcher(worker)
+}

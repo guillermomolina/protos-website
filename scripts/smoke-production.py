@@ -1,173 +1,259 @@
 #!/usr/bin/env python3
-"""WEB010: production HTTP smoke, using only Python's standard library.
+"""Implementation-independent HTTP acceptance harness for the Protos website.
 
-The five public endpoints are inspected, not just checked for HTTP 200.
-Different development and D064 publication revisions are permitted and shown.
+Uses only Python's standard library and an explicit base URL. Suitable for the
+first local Native validation and for the WEB016-E protected-ingress gate.
+
+Modes:
+  --mode public   the service reads real public upstreams (GitHub/GHCR)
+  --mode fixture  the service is expected to have NO upstream reachability
+                  (e.g. started without outbound network): verifies static
+                  availability and controlled 503 behavior
+
+Optional:
+  --slow-client   bounded slow-client and disconnect scenario (records
+                  behavior; HTTP Host is not assumed to evict slow clients)
+  --concurrency N bounded concurrent request check (default 8)
+
+Results are printed as PASS/FAIL lines; nothing is claimed beyond them.
 """
 
 import argparse
+import concurrent.futures
 import json
 import re
+import socket
 import sys
-from urllib.error import HTTPError, URLError
+import time
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+import http.client
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
-REPO = "guillermomolina/protos"
-ROOTS = {
-    "spec": "spec/",
-    "guide": "docs/guide/",
-    "tutorials": "protos/tutorials/",
-    "examples": "protos/examples/",
-    "library": "protos/lib/",
-}
-ENDPOINTS = ("/", "/docs/live/", "/api/live/docs/development",
-             "/api/live/docs/catalog", "/api/live/docs/d064")
-MAX_BODY_BYTES = 4 * 1024 * 1024
+ORIGIN = "https://www.protoslang.com"
+MAX_BODY = 8 * 1024 * 1024
+FIXED_PAGES = ["/", "/learn/", "/learn/getting-started/", "/learn/guide/", "/learn/tutorials/",
+               "/learn/examples/", "/reference/", "/reference/language/", "/reference/standard-library/",
+               "/design/", "/community/", "/community/news/",
+               "/reference/language/changelog/protos-spec-changelog-01041-01099/",
+               "/reference/language/changelog/protos-spec-changelog-01100-01199/",
+               "/reference/language/changelog/protos-spec-changelog-01200-01299/",
+               "/reference/language/changelog/protos-spec-changelog-01300-01399/"]
+ASSETS = {"/favicon.ico": "image/x-icon", "/apple-touch-icon.png": "image/png",
+          "/site.webmanifest": "application/manifest+json", "/assets/site.css": "text/css",
+          "/assets/site.js": "text/javascript", "/assets/highlight.css": "text/css",
+          "/protos-branding/protos-logo.png": "image/png"}
+APIS = ["/api/live/release", "/api/live/news", "/api/live/issues", "/api/live/actions",
+        "/api/live/docs/d064", "/api/live/docs/catalog", "/api/live/docs/development"]
 
 
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
+class Harness:
+    def __init__(self, base_url, mode):
+        parts = urlsplit(base_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise SystemExit("invalid --base-url")
+        self.parts = parts
+        self.mode = mode
+        self.failures = 0
+
+    def connection(self):
+        port = self.parts.port or (443 if self.parts.scheme == "https" else 80)
+        if self.parts.scheme == "https":
+            return http.client.HTTPSConnection(self.parts.hostname, port, timeout=45)
+        return http.client.HTTPConnection(self.parts.hostname, port, timeout=45)
+
+    def request(self, method, path, headers=None):
+        connection = self.connection()
+        try:
+            connection.request(method, path, headers=headers or {})
+            response = connection.getresponse()
+            body = response.read(MAX_BODY + 1)
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, body
+        finally:
+            connection.close()
+
+    def check(self, ok, label):
+        print(("PASS " if ok else "FAIL ") + label)
+        if not ok:
+            self.failures += 1
+        return ok
+
+    # 1 readiness
+    def readiness(self):
+        status, _, body = self.request("GET", "/healthz")
+        self.check(status == 200 and body.strip() == b"ready", "readiness /healthz")
+
+    # 2, 11 landing pages, headers and HEAD semantics
+    def pages(self):
+        for path in FIXED_PAGES:
+            status, headers, body = self.request("GET", path)
+            ok = status == 200 and headers.get("content-type", "").startswith("text/html")
+            self.check(ok, "page %s" % path)
+            if ok:
+                self.check(('rel="canonical" href="%s%s"' % (ORIGIN, path)).encode() in body, "canonical %s" % path)
+                head_status, head_headers, head_body = self.request("HEAD", path)
+                # Live sections may change between the two requests; the
+                # length must be a valid decimal and the wire body empty.
+                length = head_headers.get("content-length", "")
+                self.check(head_status == 200 and head_body == b"" and length.isdigit(),
+                           "HEAD %s length, empty body" % path)
+        status, headers, body = self.request("GET", "/", {"Host": "evil.example"})
+        self.check(b"https://evil.example" not in body, "canonical origin independent of Host")
+
+    # 3 static assets, ETag and 304
+    def assets(self):
+        for path, kind in ASSETS.items():
+            status, headers, body = self.request("GET", path)
+            ok = status == 200 and headers.get("content-type", "").startswith(kind) and body
+            self.check(ok, "asset %s" % path)
+            etag = headers.get("etag")
+            if ok and etag:
+                again, _, again_body = self.request("GET", path, {"If-None-Match": etag})
+                self.check(again == 304 and again_body == b"", "conditional 304 %s" % path)
+
+    # 4 API contracts
+    def apis(self):
+        expected_kind = {"/api/live/docs/d064": "protos-d064-publication",
+                         "/api/live/docs/catalog": "documentation-catalog",
+                         "/api/live/docs/development": "documentation-snapshot",
+                         "/api/live/issues": "issues", "/api/live/actions": "actions"}
+        catalog = None
+        for path in APIS:
+            status, headers, body = self.request("GET", path)
+            if self.mode == "fixture":
+                self.check(status == 503, "controlled unavailable %s" % path)
+                continue
+            ok = status == 200 and headers.get("content-type", "").startswith("application/json")
+            self.check(ok, "api %s" % path)
+            if not ok:
+                continue
+            payload = json.loads(body)
+            self.check(payload.get("schemaVersion") == 1 and payload.get("state") in ("fresh", "stale"), "envelope %s" % path)
+            if path in expected_kind:
+                self.check(payload.get("kind") == expected_kind[path], "kind %s" % path)
+            if path == "/api/live/docs/catalog":
+                catalog = payload
+            status, headers, _ = self.request("POST", path)
+            self.check(status == 405 and headers.get("allow") == "GET", "405 %s" % path)
+        return catalog
+
+    # 5-7, 14 canonical documents, provenance and native highlighting
+    def documents(self, catalog):
+        if catalog is None:
+            return
+        entries = catalog["catalog"]["entries"]
+        revision = catalog["catalog"]["revision"]
+        self.check(SHA.match(revision) is not None, "catalog revision identity")
+        markdown = next((e for e in entries if e["path"] == "spec/PROTOS_LANGUAGE_SPEC.md"), None)
+        source = next((e for e in entries if e["path"].endswith(".protos")), None)
+        for entry in (markdown, source):
+            if entry is None:
+                self.check(False, "expected catalog entry present")
+                continue
+            status, _, body = self.request("GET", "/docs/document/" + entry["path"])
+            self.check(status == 200, "document %s" % entry["path"])
+            self.check(revision.encode() in body and entry["blobSha"].encode() in body, "provenance %s" % entry["path"])
+            if entry["path"].endswith(".protos"):
+                self.check(b'class="hl-' in body, "native highlighting %s" % entry["path"])
+        family = markdown["family"] if markdown else "spec"
+        relative = markdown["path"][len("spec/"):] if markdown else "PROTOS_LANGUAGE_SPEC.md"
+        status, headers, _ = self.request("GET", "/docs/live/?family=%s&path=%s" % (family, markdown["path"] if markdown else ""))
+        self.check(status == 308 and headers.get("location", "").startswith(ORIGIN + "/docs/document/"), "legacy live selection redirect")
+        status, _, body = self.request("GET", "/api/live/docs/document?family=%s&path=%s" % (family, relative))
+        self.check(status == 200 and json.loads(body).get("document", {}).get("revision") == revision, "document API revision coherence")
+        status, _, _ = self.request("GET", "/api/live/docs/document?family=guide&path=%s" % relative)
+        self.check(status == 404, "wrong family/path combination")
+
+    # 8 historical dispositions
+    def historical(self, fixture_path):
+        with open(fixture_path, encoding="utf-8") as stream:
+            routes = json.load(stream)["routes"]
+        for route in routes:
+            status, headers, _ = self.request("GET", route["url"])
+            disposition = route["disposition"]
+            if self.mode == "fixture" and disposition in ("canonical-document", "family-index", "tutorial-index",
+                                                           "published-api-module", "published-api-index"):
+                ok = status == 503
+            elif disposition == "retired":
+                ok = status == 410
+            elif disposition == "canonical-document":
+                ok = status == 308 and headers.get("location") == ORIGIN + "/docs/document/" + route["target"]
+            elif disposition in ("published-api-module",):
+                ok = status in (200, 404, 503)
+            else:
+                ok = status == 200
+            self.check(ok and status not in (301, 302), "historical %s -> %d" % (route["url"], status))
+
+    # 9 robots and sitemaps
+    def seo(self):
+        status, _, body = self.request("GET", "/robots.txt")
+        self.check(status == 200 and b"Sitemap: https://www.protoslang.com/sitemap-index.xml" in body, "robots.txt")
+        status, _, body = self.request("GET", "/sitemap-index.xml")
+        self.check(status == 200 and b"/sitemap-0.xml" in body, "sitemap index")
+        status, _, body = self.request("GET", "/sitemap-0.xml")
+        if self.mode == "fixture":
+            self.check(status == 503, "dynamic sitemap unavailable, not empty success")
+        else:
+            self.check(status == 200 and b"/docs/document/" in body and b"/api/" not in body and b"lastmod" not in body,
+                       "sitemap-0 content")
+
+    # 10 status semantics
+    def statuses(self):
+        cases = [("/definitely-missing/", 404), ("/docs/document/spec/%2e%2e/x.md", 400),
+                 ("/docs/live/?family=spec&family=guide", 400), ("/docs/live/?branch=dev", 400),
+                 ("/docs/document/spec%2FX.md", 400)]
+        for path, expected in cases:
+            status, headers, _ = self.request("GET", path)
+            self.check(status == expected and status not in (301, 302), "status %s -> %d" % (path, status))
+        status, headers, _ = self.request("DELETE", "/")
+        self.check(status == 405 and "GET" in headers.get("allow", ""), "405 page method")
+
+    # 12 bounded concurrency
+    def concurrency(self, count):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+            statuses = list(pool.map(lambda _: self.request("GET", "/")[0], range(count)))
+        self.check(all(s == 200 for s in statuses), "concurrent %d requests" % count)
+
+    # Slow client / disconnect (recorded, not assumed to be evicted)
+    def slow_client(self):
+        port = self.parts.port or 80
+        started = time.monotonic()
+        sock = socket.create_connection((self.parts.hostname, port), timeout=30)
+        try:
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+            time.sleep(5)
+            sock.close()
+        except OSError as error:
+            print("INFO slow client closed by server: %s" % error)
+        status, _, _ = self.request("GET", "/healthz")
+        print("INFO slow-client elapsed=%.1fs" % (time.monotonic() - started))
+        self.check(status == 200, "service healthy after slow-client disconnect")
 
 
-def sha(value):
-    return isinstance(value, str) and SHA.fullmatch(value) is not None
-
-
-def record(value):
-    return isinstance(value, dict)
-
-
-def snapshot(value):
-    require(record(value), "missing snapshot")
-    require(value.get("schemaVersion") == 1, "invalid snapshot schema")
-    require(value.get("repository") == REPO, "foreign snapshot repository")
-    require(value.get("kind") == "development" and value.get("ref") == "main",
-            "snapshot does not resolve development/main")
-    require(sha(value.get("revision")) and sha(value.get("treeSha")),
-            "invalid snapshot Git identities")
-    require(value.get("sourceUrl") ==
-            f"https://github.com/{REPO}/tree/{value['revision']}",
-            "snapshot source URL does not match commit")
-    return value
-
-
-def envelope(value, kind):
-    require(record(value) and value.get("schemaVersion") == 1 and
-            value.get("kind") == kind, f"unexpected {kind} response")
-    require(value.get("state") in ("fresh", "stale"),
-            f"{kind} is not fresh or admitted stale")
-    return value
-
-
-def fetch(opener, base_url, path):
-    is_json = path.startswith("/api/")
-    req = Request(base_url + path,
-                  headers={"Accept": "application/json" if is_json else "text/html",
-                           "Cache-Control": "no-cache"})
-    with opener.open(req, timeout=45) as response:
-        require(response.status == 200, f"{path}: HTTP {response.status}")
-        content_type = response.headers.get("Content-Type", "")
-        require(content_type.lower().startswith(
-            "application/json" if is_json else "text/html"),
-            f"{path}: wrong content type")
-        body = response.read(MAX_BODY_BYTES + 1)
-        require(len(body) <= MAX_BODY_BYTES, f"{path}: response too large")
-    try:
-        text = body.decode("utf-8")
-        value = json.loads(text) if is_json else text
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"{path}: invalid response body") from exc
-    return value
-
-
-def smoke(base_url):
-    url = urlsplit(base_url)
-    require(url.scheme == "http" and url.netloc and not url.path and
-            not url.query and not url.fragment and not url.username and
-            not url.password,
-            "expected an HTTP base URL without a path or credentials")
-
-    opener = build_opener(ProxyHandler({}))
-    results = {}
-    for path in ENDPOINTS:
-        results[path] = fetch(opener, base_url.rstrip("/"), path)
-        print(f"WEB010_SMOKE {path:<32} 200", flush=True)
-
-    home = results["/"]
-    require('/docs/live/?family=guide' in home and
-            '/docs/live/?family=spec' in home,
-            "home does not select live guide and specification")
-    require('data-doc-family' in results["/docs/live/"],
-            "live documentation selector is absent")
-
-    development = envelope(results["/api/live/docs/development"],
-                           "documentation-snapshot")
-    development_snapshot = snapshot(development.get("snapshot"))
-    catalog_response = envelope(results["/api/live/docs/catalog"],
-                                "documentation-catalog")
-    catalog_snapshot = snapshot(catalog_response.get("snapshot"))
-    catalog = catalog_response.get("catalog")
-    require(record(catalog) and catalog.get("schemaVersion") == 1 and
-            catalog.get("kind") == "canonical-document-catalog" and
-            catalog.get("repository") == REPO,
-            "invalid canonical catalog")
-    require(catalog.get("revision") == catalog_snapshot["revision"] and
-            catalog.get("treeSha") == catalog_snapshot["treeSha"],
-            "catalog does not belong to its snapshot")
-    entries = catalog.get("entries")
-    require(isinstance(entries, list) and 1 <= len(entries) <= 512,
-            "missing or oversized catalog entries")
-    seen = set()
-    families = set()
-    for entry in entries:
-        require(record(entry) and entry.get("type") == "blob" and
-                sha(entry.get("blobSha")) and
-                isinstance(entry.get("size"), int) and entry["size"] >= 0,
-                "invalid catalog document entry")
-        family, path = entry.get("family"), entry.get("path")
-        require(family in ROOTS and isinstance(path, str) and
-                path.startswith(ROOTS[family]) and path not in seen,
-                "catalog contains unsafe or duplicate paths")
-        seen.add(path)
-        families.add(family)
-    require(families == set(ROOTS), "not all five live source families are present")
-
-    publication_response = envelope(results["/api/live/docs/d064"],
-                                    "protos-d064-publication")
-    publication = publication_response.get("publication")
-    document = publication_response.get("document")
-    require(record(publication) and sha(publication.get("sourceRevision")),
-            "D064 publication lacks source revision")
-    require(record(document) and record(document.get("provenance")) and
-            document["provenance"].get("revision") == publication["sourceRevision"],
-            "D064 document source differs from publication")
-
-    print(f"WEB010_DOCUMENT_REVISION={catalog_snapshot['revision']}")
-    print(f"WEB010_CATALOG_ENTRIES={len(entries)}")
-    print(f"WEB010_D064_REVISION={publication['sourceRevision']}")
-    if catalog_snapshot["revision"] != development_snapshot["revision"]:
-        print("WEB010_NOTE=development and catalog requests resolved different commits")
-    if publication["sourceRevision"] != catalog_snapshot["revision"]:
-        print("WEB010_NOTE=D064 is a separate published source revision")
-    if any(results[endpoint]["state"] == "stale" for endpoint in ENDPOINTS[2:]):
-        print("WEB010_NOTE=at least one admitted snapshot was stale")
-    print("WEB010_SMOKE=PASS")
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--base-url", default="http://127.0.0.1:18080")
-    args = parser.parse_args()
-    try:
-        smoke(args.base_url)
-    except (ValueError, HTTPError, URLError, TimeoutError, OSError) as exc:
-        print(f"WEB010_SMOKE=FAIL: {exc}", file=sys.stderr)
-        return 1
-    return 0
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base-url", required=True)
+    parser.add_argument("--mode", choices=("public", "fixture"), required=True)
+    parser.add_argument("--historical", default="tests/fixtures/historical-routes.json")
+    parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--slow-client", action="store_true")
+    args = parser.parse_args(argv)
+    if args.concurrency < 1 or args.concurrency > 32:
+        raise SystemExit("--concurrency must be within 1..32")
+    harness = Harness(args.base_url.rstrip("/"), args.mode)
+    harness.readiness()
+    harness.pages()
+    harness.assets()
+    catalog = harness.apis()
+    harness.documents(catalog)
+    harness.historical(args.historical)
+    harness.seo()
+    harness.statuses()
+    harness.concurrency(args.concurrency)
+    if args.slow_client:
+        harness.slow_client()
+    print("WEBSITE_ACCEPTANCE failures=%d mode=%s" % (harness.failures, args.mode))
+    return 1 if harness.failures else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

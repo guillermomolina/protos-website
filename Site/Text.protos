@@ -1,0 +1,263 @@
+// Website-specific text utilities over immutable Unicode scalar Strings
+//
+// Core String contract used here: text.size() (Unicode scalars), text[index]
+// (one-scalar String), text.each(callback), `+`. Everything else is explicit.
+// Builders are Bytes holding UTF-8 that start with a synthetic U+FEFF; the
+// strict decoder consumes exactly that one initial BOM, so any real U+FEFF of
+// the built text survives decoding.
+
+SHA256: import("std:crypto/sha256")
+Acc: import("./ArrayAccumulator.protos")
+
+decimalDigits: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+hexDigits: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+// ---------------------------------------------------------------------------
+// Bytes and builders
+
+bytesFromArray: (values) => {
+    result: Encoding.Latin1.encode("")
+    values.each((value) => {
+        if(value < 0 || value > 255) { Error { message: "octet out of range" }.signal() }
+        result.add(value)
+    })
+    result
+}
+
+builder: () => { Encoding.UTF8.encode("\u{feff}") }
+
+appendText: (target, text) => {
+    Encoding.UTF8.encode(text).each((octet) => { target.add(octet) })
+    null
+}
+
+appendBytes: (target, bytes) => {
+    bytes.each((octet) => { target.add(octet) })
+    null
+}
+
+build: (target) => { Encoding.UTF8.decode(target) }
+
+// Strict UTF-8 with the default policy (one initial BOM consumed). Used for
+// formats whose BOM policy ignores it (JSON, XML, HTTP header values).
+// Answers null only for malformed UTF-8 (EncodingError); other failures
+// propagate.
+decodeUtf8: (bytes) => {
+    EncodingError.handle(() => { Encoding.UTF8.decode(bytes) }, (error) => { null })
+}
+
+// Strict UTF-8 preserving every scalar, including an initial U+FEFF: a
+// synthetic BOM is prepended so the decoder consumes it instead.
+decodeExact: (bytes) => {
+    target: builder()
+    appendBytes(target, bytes)
+    EncodingError.handle(() => { Encoding.UTF8.decode(target) }, (error) => { null })
+}
+
+// First UTF-8 octet of a one-scalar String (its ASCII code when < 128).
+leadOctet: (scalar) => { Encoding.UTF8.encode(scalar)[0] }
+
+// UTF-16 code units: supplementary scalars (4-byte UTF-8) count as two.
+utf16Units: (text) => {
+    units: 0
+    Encoding.UTF8.encode(text).each((octet) => {
+        if(octet < 128 || (octet >= 192 && octet < 240)) { units = units + 1 }
+        if(octet >= 240) { units = units + 2 }
+    })
+    units
+}
+
+// ---------------------------------------------------------------------------
+// Ranges and searching (scalar indices)
+
+slice: (text, start, end) => {
+    if(start < 0 || start > end || end > text.size()) {
+        Error { message: "text slice out of range" }.signal()
+    }
+    target: builder()
+    index: start
+    while(index < end) {
+        appendText(target, text[index])
+        index = index + 1
+    }
+    build(target)
+}
+
+// True when `needle` occurs at scalar index `at` (false beyond the end).
+matchesAt: (text, needle, at) => {
+    if(at < 0 || at + needle.size() > text.size()) { ^false }
+    index: 0
+    while(index < needle.size()) {
+        if(text[at + index] != needle[index]) { ^false }
+        index = index + 1
+    }
+    true
+}
+
+// Lowest match at or after `start`, or -1. An empty needle matches at
+// `start`. `start` must lie within 0..text.size().
+indexOf: (text, needle, start) => {
+    if(start < 0 || start > text.size()) { Error { message: "text search start out of range" }.signal() }
+    position: start
+    last: text.size() - needle.size()
+    while(position <= last) {
+        if(matchesAt(text, needle, position)) { ^position }
+        position = position + 1
+    }
+    -1
+}
+
+contains: (text, needle) => { indexOf(text, needle, 0) >= 0 }
+startsWith: (text, prefix) => { matchesAt(text, prefix, 0) }
+endsWith: (text, suffix) => {
+    if(suffix.size() > text.size()) { ^false }
+    matchesAt(text, suffix, text.size() - suffix.size())
+}
+
+// Ordered comparison by Unicode scalar value (UTF-8 octet order): -1, 0, 1.
+compare: (left, right) => {
+    a: Encoding.UTF8.encode(left)
+    b: Encoding.UTF8.encode(right)
+    index: 0
+    while(index < a.size() && index < b.size()) {
+        if(a[index] < b[index]) { ^(0 - 1) }
+        if(a[index] > b[index]) { ^1 }
+        index = index + 1
+    }
+    if(a.size() < b.size()) { ^(0 - 1) }
+    if(a.size() > b.size()) { ^1 }
+    0
+}
+
+// Nonempty-delimiter split preserving empty leading, interior and trailing
+// fields.
+split: (text, delimiter) => {
+    if(delimiter.size() == 0) { Error { message: "empty split delimiter" }.signal() }
+    fields: Acc.create()
+    fieldStart: 0
+    position: 0
+    while(position <= text.size() - delimiter.size()) {
+        if(matchesAt(text, delimiter, position)) {
+            Acc.append(fields, slice(text, fieldStart, position))
+            position = position + delimiter.size()
+            fieldStart = position
+        } else {
+            position = position + 1
+        }
+    }
+    Acc.append(fields, slice(text, fieldStart, text.size()))
+    Acc.finish(fields)
+}
+
+join: (values, separator) => {
+    target: builder()
+    first: true
+    values.each((value) => {
+        if(!first) { appendText(target, separator) }
+        appendText(target, value)
+        first = false
+    })
+    build(target)
+}
+
+// ---------------------------------------------------------------------------
+// ASCII-only transformations
+
+isAsciiSpace: (scalar) => { scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" }
+
+trimAscii: (text) => {
+    start: 0
+    end: text.size()
+    while(start < end && isAsciiSpace(text[start])) { start = start + 1 }
+    while(end > start && isAsciiSpace(text[end - 1])) { end = end - 1 }
+    slice(text, start, end)
+}
+
+// ASCII A-Z to a-z; every other scalar unchanged. Only for ASCII
+// case-insensitive protocol domains; this is not Unicode lowercasing.
+lowerAscii: (text) => {
+    target: builder()
+    Encoding.UTF8.encode(text).each((octet) => {
+        if(octet >= 65 && octet <= 90) { target.add(octet + 32) } else { target.add(octet) }
+    })
+    build(target)
+}
+
+// Ordered, non-overlapping exact replacement.
+replaceAll: (text, needle, replacement) => {
+    if(needle.size() == 0) { Error { message: "empty replacement needle" }.signal() }
+    target: builder()
+    position: 0
+    while(position < text.size()) {
+        if(matchesAt(text, needle, position)) {
+            appendText(target, replacement)
+            position = position + needle.size()
+        } else {
+            appendText(target, text[position])
+            position = position + 1
+        }
+    }
+    build(target)
+}
+
+repeat: (text, count) => {
+    if(count < 0) { Error { message: "negative repeat count" }.signal() }
+    target: builder()
+    index: 0
+    while(index < count) {
+        appendText(target, text)
+        index = index + 1
+    }
+    build(target)
+}
+
+// ---------------------------------------------------------------------------
+// Numbers
+
+decimal: (value) => {
+    if(value == 0) { ^"0" }
+    negative: value < 0
+    // Work on the exact non-negative magnitude.
+    remaining: if(negative) { 0 - value } else { value }
+    digits: Acc.create()
+    while(remaining > 0) {
+        Acc.append(digits, decimalDigits[remaining.mod(10)])
+        remaining = remaining.div(10)
+    }
+    reversed: Acc.finish(digits)
+    target: builder()
+    if(negative) { appendText(target, "-") }
+    index: reversed.size() - 1
+    while(index >= 0) {
+        appendText(target, reversed[index])
+        index = index - 1
+    }
+    build(target)
+}
+
+// Nonempty ASCII decimal digits; null when malformed or above `maximum`
+// (pass null for no bound). The bound is enforced while parsing.
+parseUnsignedDecimal: (text, maximum) => {
+    if(text == null || text.size() == 0 || text.size() > 30) { ^null }
+    value: 0
+    index: 0
+    while(index < text.size()) {
+        octet: leadOctet(text[index])
+        if(octet < 48 || octet > 57) { ^null }
+        value = value * 10 + (octet - 48)
+        if(maximum != null && value > maximum) { ^null }
+        index = index + 1
+    }
+    value
+}
+
+hexadecimal: (bytes) => {
+    target: builder()
+    bytes.each((octet) => {
+        appendText(target, hexDigits[octet.div(16)])
+        appendText(target, hexDigits[octet.mod(16)])
+    })
+    build(target)
+}
+
+sha256Hex: (bytes) => { hexadecimal(SHA256.digest(bytes)) }

@@ -1,134 +1,204 @@
-# Protos Website
+# Protos website
 
-Official website implementation for the
-[Protos programming language](https://github.com/guillermomolina/protos).
+Source of [www.protoslang.com](https://www.protoslang.com), implemented as a
+Protos Native application. Canonical Protos documentation is owned by
+[`guillermomolina/protos`](https://github.com/guillermomolina/protos); this
+repository renders, navigates and serves it without maintaining a content fork.
 
-The official public domain is `https://www.protoslang.com`.
-
-[![Reddit: r/Protos](https://img.shields.io/badge/Reddit-r%2FProtos-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/Protos/)
-[![X: @ProtosLang](https://img.shields.io/badge/X-%40ProtosLang-000000?logo=x&logoColor=white)](https://x.com/ProtosLang)
+> Status: WEB016-C/D implementation. Core and Standard Library
+> contracts were reviewed at `90daaf45391ab6104561d5f2dc4c57b212fec688`.
+> The local Native runtime baseline is `0.4.266-SNAPSHOT`
+> at `e7d6cb355f7a3b418f7aafb86e250ceb802cf6c8`, including I191 Standard Library source analysis.
+> Application runtime acceptance is pending. No production readiness,
+> visual parity, performance or indexing results are claimed.
+> Publication, deployment, ingress validation and cutover belong
+> to the separate WEB016-E gate.
 
 ## Architecture
 
-This is an independent companion repository. Canonical Protos language,
-specification, guide, tutorial, example, and selected design sources remain in
-`guillermomolina/protos`.
+- **One Protos Native Linux x86_64 process** runs the whole website.
+- **RootActor** (`Main` → `Site/Service.protos`) is started by the
+  zero-argument bootstrap `this.service: () => { ... }`. The granted
+  capabilities are private local slots of the initial `Main` module; the
+  bootstrap gathers them into an Actor-local record and builds a line-output
+  callable (`TextWriter(process.stdout(), process.stdoutEncoding())`), then
+  schedules `start`. It owns all application state
+  and capabilities: Network, Resolver, Timing, a Clock used only for absolute
+  upstream rate-reset dates, a Filesystem confined to the prepared data
+  directory, the DER trust anchors, outbound request coordination, the catalog
+  generation, source/D064/release/news/activity caches and the fixed assets.
+- **HTTP Workers** are created by the Standard Library HTTP Host
+  (`std:http/host`, 2 Workers) through `Handler.makeHandler`. Each Worker owns
+  its route dispatcher (`Site/Routes.protos`), rendered-page cache and copies
+  of the catalog and D064 model. Workers never hold capabilities and never
+  make outbound requests; they ask the RootActor with
+  `ref.request("operation", ...).value()` and receive ordinary transferable
+  data (never JSON-encoded messages, resources, Closures or Futures).
+- **Rendering** uses `std:markdown` (CommonMark 0.31.2 + GFM) and `std:html`.
+  Raw HTML in sources stays inert text; images render as alternative text;
+  links pass a strict destination policy. Constant shell markup lives in
+  `assets/shell/` and is joined only at fixed structural boundaries.
+- **Highlighting** is native: `std:source/highlight` from the installed
+  Protos Standard Library (I191), with fixed CSS classes (`public/assets/highlight.css`).
+  There is no TextMate grammar, Shiki or regex tokenizer.
+- **Browser JavaScript** (`public/assets/site.js`) only enhances: menu, theme,
+  copy button, list filtering and release link refresh. Pages are complete
+  without JavaScript.
 
-Live development documentation resolves the current Protos `main` branch
-and then uses one immutable commit for each document view. The website no
-longer builds canonical language documentation from Protos source.
+### Provenance
 
-The former Protos source lock remains for historical tooling only; active
-documentation no longer depends on that frozen revision.
+- Development documentation resolves `main` to one exact commit and root tree
+  (`/repos/guillermomolina/protos/commits/main`), then reads one bounded
+  recursive tree. Sources are fetched from
+  `raw.githubusercontent.com/guillermomolina/protos/<revision>/<path>` only when
+  the captured catalog admits exactly that regular blob. Every page shows the
+  commit, tree and blob identities. A page never mixes catalog generations.
+- The D064 Standard Library API publication is selected independently by
+  `protos-d064-publications.json` and fetched anonymously from GHCR by exact
+  manifest digest; manifest and content SHA-256 digests are verified over raw
+  bytes. **The active D064 publication may lag main**, and API pages say so.
+- Release discovery (latest published prerelease) is independent of the
+  development SNAPSHOT runtime that runs the website.
 
-Syntax highlighting comes from the exact revision recorded in
-`protos-vscode-source.lock.json`. The website loads Protos' reusable
-non-normative TextMate grammar from
-`guillermomolina/protos-vscode-extension` rather than maintaining a
-website-specific grammar.
+## Protos source conventions
+
+- `Site/*.protos` and `tests/native/*.protos` are SOURCE helpers with bare
+  top-level bindings, imported with exact relative paths such as
+  `import("./Http.protos")`. Only package MODULE initializers (`Main`,
+  `Handler`, `WebsiteTests`, `TransportTests`) publish with `this.name:`.
+- Arrays are fixed-size. Variable-size results are built with
+  `Site/ArrayAccumulator.protos` (chunk merging, order preserving); small
+  bounded copies use `std:collections/array` (`append`, `filter`, `map`,
+  `sort` with a strict Boolean comparator, ...). Maps use `containsKey`,
+  `atIfAbsent` and `remove`; a missing-key lookup signals.
+- Strings are immutable Unicode-scalar Strings. All slicing, searching,
+  splitting, ASCII case mapping, decimal/hexadecimal formatting and SHA-256
+  text encoding go through `Site/Text.protos`. UTF-8 decoding handles
+  `EncodingError` specifically; document sources are decoded preserving an
+  initial U+FEFF.
+- Imported SOURCE contexts have no ambient `print`; output is the callable
+  supplied by the entry module.
+
+## Application package
+
+- `package.toml` / `protos.lock`: the dependency-free website package,
+  exporting `Main`, `Handler`, `WebsiteTests` and `TransportTests`.
+- `protos-runtime.lock.json`: Native runtime `0.4.266-SNAPSHOT`,
+  revision `e7d6cb355f7a3b418f7aafb86e250ceb802cf6c8`, Linux amd64.
+- Lexer and highlighting are provided by the installed Standard Library:
+  `std:source/lexer` and `std:source/highlight`.
+- No Protos source checkout or vendored package is required.
 
 ## Local development
 
-The website's active development/build pipeline is **Node.js only**. It does not
-compile Protos, run a D064 extractor, or require Java/Maven. Use the official
-Node.js devcontainer, or locally install Node.js 22.12+ (or newer), npm and Git:
+Order: prepare, check, test, run, smoke. Only the installed Protos Native
+runtime and the local preparation tools are required.
 
 ```sh
-npm ci
-npm run dev
+make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+make check
+make test PROTOS=/home/guille/.local/bin/protos   # protos run WebsiteTests + repository checks
+make run PROTOS=/home/guille/.local/bin/protos    # http://127.0.0.1:18080/
 ```
 
-The site serves canonical development documentation from Protos `main` through
-NGINX's existing GitHub-backed endpoints. Each catalog and document is bound to
-one exact resolved commit; cache freshness/staleness is labeled. Locally, the
-Astro dev server builds the presentation, but the `/api/live/**` routes require
-the production NGINX+njs runtime for real data. The TextMate grammar is still
-consumed from the exact VS Code extension revision, entirely without Java.
-
-## Docker Compose
+`make prepare` runs `scripts/prepare-assets.py`, which builds `.prepared/data/` with the
+fixed public assets, shell segments, editorial content, DER trust anchors
+extracted from the selected CA bundle (≤256 certificates, ≤64 KiB each,
+≤4 MiB total) and `inventory.json`. The service verifies every file against
+that inventory. `scripts/run-local.sh` invokes:
 
 ```sh
-docker compose up --build
+protos run --allow-network --allow-resolver --allow-timing --allow-clock \
+    --allow-filesystem=<prepared-data-directory> --service=service Main
 ```
 
-Then open `http://localhost:4321`.
+Readiness (`PROTOS_WEBSITE_READY` and `GET /healthz`) depends only on local
+hosting and fixed assets, never on GitHub. Static pages stay available when
+upstreams are unavailable; upstream-dependent pages answer 503.
 
-The Compose path uses the same Node-only npm scripts. The VS Code grammar
-cache stays inside the container.
+## WebsiteTests and acceptance
 
-## Documentation sources
+Three distinct layers:
 
-The primary Learn and Reference navigation uses the live GitHub-backed reader
-at `/docs/live/`. No manual Protos version or SHA bump is needed when `main`
-changes. Historical static materializers and the former `protos-source.lock.json`
-are retained as inactive references; the normal npm pipeline never calls them.
-
-D064 is consumed independently through `/api/live/docs/d064` from the existing
-GHCR-published OCI artifact with validated provenance. A publication is not
-claimed to match current `main` merely because it is the active D064 artifact.
-
-## Production build
-
-The native static build remains:
+1. **Deterministic unit and normalization tests** — `make test-native`
+   (`protos run WebsiteTests`, no grants). Upstream-shaped fixtures
+   (`tests/native/Fixtures.protos`: commit, tree, raw source, releases, Atom,
+   issues, actions, D064 index/manifest/layer with matching digests) feed the
+   real normalization and admission functions; outbound coordination uses
+   test-created fake exchanges and a fake Timing that answers the response or
+   signals `DeadlineExceeded`, as the real `observeUntil` does.
+2. **Real transport contract tests** — `make test-transport` runs the
+   test-only `TransportTests` entry (`--allow-network --allow-resolver
+   --allow-timing`) against `tests/support/fixture_server.py` on loopback:
+   success, delayed response past the deadline, cancellation and the
+   original Future's terminal outcome, connection closure, late response.
+   The website itself never contacts this server.
+3. **Website smoke tests against real upstreams** — `make smoke` (and
+   `make smoke-fixture` for a service started without upstream reachability).
 
 ```sh
-npm ci
-npm run build
+make check
+make test
+make test-transport
+make smoke
+python3 scripts/smoke-production.py --base-url http://127.0.0.1:18080 --mode public --slow-client
 ```
 
-Static output is written to `dist/`.
+The acceptance harness checks readiness, pages, assets, the eight APIs,
+canonical documents and provenance, native highlighting, all 123 historical
+routes (`tests/fixtures/historical-routes.json`), robots/sitemaps, status
+semantics, HEAD/304 behavior, bounded concurrency and an optional
+slow-client/disconnect scenario whose behavior is recorded, not assumed.
 
-The production container uses a separate final serving stage:
+## Routes
 
-```sh
-docker build --target production -t protos-website:local .
-docker run --rm -p 127.0.0.1:8080:8080 protos-website:local
-```
+- Canonical documents: `/docs/document/<exact repository path>`
+  (e.g. `/docs/document/spec/PROTOS_LANGUAGE_SPEC.md`).
+- Heading anchors: deterministic and collision-free (GitHub-style slugs that
+  keep non-ASCII text). Exact parity with the previous site's anchors for
+  every Unicode and punctuation case has not been validated.
+- Fixed pages: `/`, `/learn/…`, `/reference/…`, `/design/`, `/community/`,
+  `/community/news/`, `/docs/live/` (server-rendered catalog with
+  `family`/`filter`), four changelog pages under
+  `/reference/language/changelog/`, `/reference/standard-library/api/` and
+  `/reference/standard-library/source/`.
+- APIs (unchanged contracts): `/api/live/{release,news,issues,actions}`,
+  `/api/live/docs/{d064,document,catalog,development}`.
+- `robots.txt`, `sitemap-index.xml`, `sitemap-0.xml` (generated from one
+  catalog generation; 503 rather than an empty sitemap when unavailable).
+- Historical URLs come from the explicit registry in `Site/LegacyRoutes.protos`:
+  308 to verified canonical documents, real family/tutorial indexes, D064
+  module pages, and 410 for the eight fixed-width integer source pages and the
+  retired local news article. Legacy `/docs/live/?family=…&path=…` selections
+  permanently redirect to canonical document URLs.
 
-Then open `http://localhost:8080`.
+## Limits and coordination
 
-The final image is NGINX Unprivileged on internal HTTP port 8080. Node, npm, Git,
-JDK, Maven, the website source tree, and all documentation/build dependencies
-remain in earlier build stages; only generated static output is copied into the
-serving image.
+Initial policy values in `Site/Config.protos` (not measured capacity): 2
+Workers, 16 connections, 1024 catalog documents, 16384 tree entries / 4 MiB
+tree, 512 KiB per source, 4 MiB per page, 16 MiB / 256 source cache entries,
+8 MiB / 64 rendered pages per Worker, 15 minutes freshness, 24 hours maximum
+stale age, one refresh per key, four concurrent external operations, 40 GitHub
+REST requests per rolling hour, 5 s observation deadline. They require
+validation.
 
-## Production image delivery
+**Deadline observation is not cancellation.** `timing.observeUntil(future,
+deadline).value()` answers the exact response, signals the source Error, or
+signals `DeadlineExceeded`; it never cancels the source. On a deadline (or an
+observation failure, or cancellation of the waiting caller), the RootActor
+explicitly cancels the owned exchange and keeps its
+concurrency slot accounted until the original exchange actually settles, in a
+separate RootActor turn. If cleanup stalls, the slot stays counted and
+`/healthz` keeps reporting it; no hard resource-release guarantee is claimed.
+A reproducible Standard Library cleanup defect is reported to the Protos
+repository, not hidden here.
 
-Every push to `main` publishes the validated `production` target to:
+## Production
 
-```text
-ghcr.io/guillermomolina/protos-website
-```
-
-The workflow publishes `linux/amd64` and `linux/arm64` variants and adds a
-full-commit tag such as `sha-<40-hex-commit>` for discovery. **Production
-deployment identity is the manifest digest, not a tag**, for example:
-
-```text
-ghcr.io/guillermomolina/protos-website@sha256:<64-hex-digest>
-```
-
-The workflow reports that exact reference in the GitHub Actions job summary,
-logs out of GHCR, and then verifies that the manifest is anonymously readable
-and contains both target architectures.
-
-Publication uses GitHub's repository-scoped ephemeral `GITHUB_TOKEN` with only
-`contents: read` and `packages: write`. No personal GitHub token is stored in
-the repository or required for image publication.
-
-## Deployment boundary
-
-The public repository deliberately contains no environment-specific production
-routing, TLS, network names, host paths, credentials, or orchestration
-configuration. Those are private deployment concerns.
-
-GitHub Pages was superseded by WEB001-F and is not retained as a standby
-production path. The website remains ordinary static output, so the hosting
-mechanism can be changed later without changing website semantics.
-
-## Project coordination
-
-Public website content work is tracked in
-[WEB001-J / Protos #301](https://github.com/guillermomolina/protos/issues/301).
-
-Private production integration is tracked separately in WEB001-I / Protos #300.
+Production runs only behind a private Traefik reverse proxy with external TLS
+termination; the backend listener is never published directly. The
+`Dockerfile` is a `linux/amd64` contract that requires explicit digest-pinned
+base images and a verified Native release distribution (no SNAPSHOT); the
+manual `publish-image` workflow is gated by WEB016-E approval and never
+deploys. Selecting the production artifact identity, publication and cutover
+are WEB016-E.

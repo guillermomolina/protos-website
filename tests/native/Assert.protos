@@ -1,0 +1,49 @@
+// Assertion helpers for this website's Protos unit tests. Failures are
+// signaled Errors with stable descriptive messages (values are not
+// serialized).
+
+Text: import("../../Site/Text.protos")
+
+check: (condition, message) => {
+    if(!condition) { Error { message: "assertion failed: " + message }.signal() }
+    null
+}
+
+equal: (actual, expected, message) => {
+    if(actual != expected) { Error { message: "assertion failed: " + message }.signal() }
+    null
+}
+
+// Explicit tagged outcome: true when the body signals any Error.
+signals: (body) => {
+    outcome: Error.handle(() => {
+        body()
+        false
+    }, (error) => { true })
+    outcome
+}
+
+ascii: (text) => { Encoding.Latin1.encode(text) }
+utf8: (text) => { Encoding.UTF8.encode(text) }
+bytes: (values) => { Text.bytesFromArray(values) }
+repeat: (text, count) => { Text.repeat(text, count) }
+decode: (values) => { Text.decodeExact(Text.bytesFromArray(values)) }
+
+// Fake UrlClient-shaped response record.
+response: (status, headers, body) => {
+    {
+        status: status
+        headers: headers
+        body: body
+    }
+}
+
+// Upstreams.get-shaped result record.
+got: (status, headers, body) => {
+    {
+        ok: true
+        status: status
+        headers: headers
+        body: body
+    }
+}

@@ -1,0 +1,91 @@
+// Native Protos source highlighting via the Protos Standard Library
+//
+// No TextMate, Shiki, regular-expression tokenizer or parser is used, and the
+// displayed source is never executed. CSS classes come from a fixed table.
+// Only Lexer.LexerLimitError selects the uncolored fallback; any other error
+// propagates.
+
+Highlight: import("std:source/highlight")
+Lexer: import("std:source/lexer")
+Html: import("std:html")
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Text: import("./Text.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+roleClasses: %{
+    "plain": "hl-plain"
+    "comment": "hl-comment"
+    "string": "hl-string"
+    "escape": "hl-escape"
+    "number": "hl-number"
+    "languageVariable": "hl-language-variable"
+    "control": "hl-control"
+    "literal": "hl-literal"
+    "operator": "hl-operator"
+    "punctuation": "hl-punctuation"
+    "invalid": "hl-invalid"
+}
+
+// Per-document budget. Every candidate Protos block consumes a candidate
+// slot (oversized blocks included); only colored blocks consume the
+// document UTF-16 budget.
+makeBudget: () => {
+    {
+        candidates: 0
+        units: 0
+    }
+}
+
+uncolored: (reason) => {
+    {
+        colored: false
+        reason: reason
+    }
+}
+
+// Answers { colored: true, runs } or { colored: false, reason }.
+runs: (source, budget) => {
+    budget.candidates = budget.candidates + 1
+    if(budget.candidates > Config.highlighting.maxBlocksPerDocument) { ^uncolored("block-limit") }
+    units: Text.utf16Units(source)
+    if(units > Config.highlighting.maxUtf16UnitsPerBlock) { ^uncolored("block-size") }
+    if(budget.units + units > Config.highlighting.maxUtf16UnitsPerDocument) { ^uncolored("document-size") }
+    if(source.size() > Config.highlighting.maxScalarsPerBlock) { ^uncolored("scalar-limit") }
+    result: Lexer.LexerLimitError.handle(() => {
+        Highlight.runs(
+            source,
+            maxScalars: Config.highlighting.maxScalarsPerBlock,
+            maxPieces: Config.highlighting.maxPiecesPerBlock
+        )
+    }, (error) => { null })
+    if(result == null) { ^uncolored("piece-limit") }
+    rebuilt: Text.join(Arrays.map(result.runs, (run) => { run.text }), "")
+    if(rebuilt != source) { Error { message: "Highlight runs do not reconstruct the source" }.signal() }
+    budget.units = budget.units + units
+    {
+        colored: true
+        runs: result.runs
+    }
+}
+
+// Html node: <pre class="code-block"><code class="language-x">...</code></pre>.
+codeBlock: (source, language, budget, presentText) => {
+    codeAttributes: if(language == null) { Map() } else { %{ "class": "language-" + language } }
+    if(language != "protos") {
+        ^Html.element("pre", %{ "class": "code-block" }, Html.element("code", codeAttributes, presentText(source)))
+    }
+    highlighted: runs(source, budget)
+    if(!highlighted.colored) {
+        ^Html.element("pre", %{
+            "class": "code-block"
+            "data-highlight": "uncolored"
+        }, Html.element("code", codeAttributes, presentText(source)))
+    }
+    spans: Acc.create()
+    highlighted.runs.each((run) => {
+        cssClass: roleClasses.atIfAbsent(run.role, () => { "hl-plain" })
+        Acc.append(spans, Html.element("span", %{ "class": cssClass }, presentText(run.text)))
+    })
+    Html.element("pre", %{ "class": "code-block highlighted" }, Html.element("code", codeAttributes, ...Acc.finish(spans)))
+}

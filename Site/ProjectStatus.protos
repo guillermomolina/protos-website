@@ -1,0 +1,176 @@
+// Recently updated open Issues and workflow runs: bounded samples, never exhaustive
+// totals. Translation of the previous github-project-status core/service.
+
+Arrays: import("std:collections/array")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Releases: import("./Releases.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+project: "https://github.com/guillermomolina/protos"
+
+issuesEndpoint: "https://api.github.com/repos/guillermomolina/protos/issues?state=open&sort=updated&direction=desc&per_page=30"
+actionsEndpoint: "https://api.github.com/repos/guillermomolina/protos/actions/runs?per_page=10"
+
+maxIssuesSource: 30
+maxRunsSource: 10
+maxIssuesDisplay: 6
+maxRunsDisplay: 5
+maxSafeInteger: 9007199254740991
+
+runStatuses: ["queued", "in_progress", "completed", "requested", "waiting", "pending", "action_required"]
+runConclusions: ["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "startup_failure", "stale"]
+
+scopes: %{
+    "issues": "recent-open-issues"
+    "actions": "recent-workflow-runs"
+}
+
+boundedString: (value, maximum) => {
+    if(value == null) { ^null }
+    trimmed: Text.trimAscii(value)
+    if(trimmed.size() == 0 || value.size() > maximum) { ^null }
+    trimmed
+}
+
+utcDate: (value) => { if(Releases.utcSeconds(value) == null) { null } else { value } }
+
+issueRecord: (raw) => {
+    number: Json.integerField(raw, "number", 1, maxSafeInteger)
+    if(number == null || Json.stringField(raw, "state") != "open") { ^null }
+    title: boundedString(Json.stringField(raw, "title"), 200)
+    updatedAt: utcDate(Json.stringField(raw, "updated_at"))
+    href: project + "/issues/" + Text.decimal(number)
+    if(title == null || updatedAt == null || Json.stringField(raw, "html_url") != href) { ^null }
+    {
+        number: number
+        title: title
+        href: href
+        updatedAt: updatedAt
+    }
+}
+
+runRecord: (raw) => {
+    id: Json.integerField(raw, "id", 1, maxSafeInteger)
+    if(id == null) { ^null }
+    name: boundedString(Json.stringField(raw, "name"), 120)
+    createdAt: utcDate(Json.stringField(raw, "created_at"))
+    href: project + "/actions/runs/" + Text.decimal(id)
+    status: Json.stringField(raw, "status")
+    if(name == null || createdAt == null || Json.stringField(raw, "html_url") != href || !Arrays.contains(runStatuses, status)) { ^null }
+    conclusionNode: Json.field(raw, "conclusion")
+    conclusion: null
+    if(conclusionNode == null) { ^null }
+    if(!Json.isNull(conclusionNode)) {
+        conclusion = Json.string(conclusionNode)
+        if(!Arrays.contains(runConclusions, conclusion)) { ^null }
+    }
+    if(status != "completed" && conclusion != null) { ^null }
+    branchNode: Json.field(raw, "head_branch")
+    branch: null
+    if(branchNode != null && !Json.isNull(branchNode)) {
+        branch = boundedString(Json.string(branchNode), 120)
+        if(branch == null) { ^null }
+    }
+    sha: Json.stringField(raw, "head_sha")
+    if(!Http.isLowerHex(sha, 40)) { ^null }
+    {
+        id: id
+        name: name
+        href: href
+        status: status
+        conclusion: conclusion
+        branch: branch
+        headSha: sha
+        createdAt: createdAt
+    }
+}
+
+failed: () => {
+    {
+        ok: false
+    }
+}
+
+// Issues array -> { ok, entries }. Pull requests are excluded.
+normalizeIssues: (node) => {
+    list: Json.items(node)
+    if(list == null || list.size() > maxIssuesSource) { ^failed() }
+    entries: Acc.create()
+    seen: Map()
+    bad: 0
+    actual: 0
+    list.each((raw) => {
+        if(!Json.hasField(raw, "pull_request")) {
+            actual = actual + 1
+            entry: issueRecord(raw)
+            if(entry == null) { bad = bad + 1 } else {
+                if(!seen.containsKey(entry.number)) {
+                    seen[entry.number] = true
+                    if(Acc.size(entries) < maxIssuesDisplay) { Acc.append(entries, entry) }
+                }
+            }
+        }
+    })
+    if(actual > 0 && bad == actual) { ^failed() }
+    {
+        ok: true
+        entries: Acc.finish(entries)
+    }
+}
+
+normalizeRuns: (node) => {
+    total: Json.integerField(node, "total_count", 0, maxSafeInteger)
+    runs: Json.itemsField(node, "workflow_runs")
+    if(total == null || runs == null || runs.size() > maxRunsSource || runs.size() > total) { ^failed() }
+    entries: Acc.create()
+    seen: Map()
+    bad: 0
+    runs.each((raw) => {
+        entry: runRecord(raw)
+        if(entry == null) { bad = bad + 1 } else {
+            if(!seen.containsKey(entry.id)) {
+                seen[entry.id] = true
+                if(Acc.size(entries) < maxRunsDisplay) { Acc.append(entries, entry) }
+            }
+        }
+    })
+    if(runs.size() > 0 && bad == runs.size()) { ^failed() }
+    {
+        ok: true
+        entries: Acc.finish(entries)
+    }
+}
+
+entryNode: (kind, entry) => {
+    if(kind == "issues") {
+        ^Json.obj(Array(
+            Array("number", Json.int(entry.number)),
+            Array("title", Json.str(entry.title)),
+            Array("href", Json.str(entry.href)),
+            Array("updatedAt", Json.str(entry.updatedAt))
+        ))
+    }
+    Json.obj(Array(
+        Array("id", Json.int(entry.id)),
+        Array("name", Json.str(entry.name)),
+        Array("href", Json.str(entry.href)),
+        Array("status", Json.str(entry.status)),
+        Array("conclusion", Json.optionalStr(entry.conclusion)),
+        Array("branch", Json.optionalStr(entry.branch)),
+        Array("headSha", Json.str(entry.headSha)),
+        Array("createdAt", Json.str(entry.createdAt))
+    ))
+}
+
+envelope: (kind, state, entries) => {
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("kind", Json.str(kind)),
+        Array("scope", Json.str(scopes[kind])),
+        Array("sampled", Json.bool(true)),
+        Array("state", Json.str(state)),
+        Array("entries", Json.arr(Arrays.map(entries, (entry) => { entryNode(kind, entry) })))
+    )))
+}

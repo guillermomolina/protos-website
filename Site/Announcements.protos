@@ -1,0 +1,179 @@
+// GitHub Discussions Announcements Atom feed normalization
+//
+// Parsed with the Standard Library XML parser. Feed HTML is untrusted text
+// and is never rendered as markup.
+
+XML: import("std:xml/xml")
+Arrays: import("std:collections/array")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Releases: import("./Releases.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+feedUrl: "https://github.com/guillermomolina/protos/discussions/categories/announcements.atom"
+archiveUrl: "https://github.com/guillermomolina/protos/discussions/categories/announcements"
+atom: "http://www.w3.org/2005/Atom"
+discussionPrefix: "https://github.com/guillermomolina/protos/discussions/"
+
+maxFeedEntries: 100
+maxOutputEntries: 20
+
+validDiscussion: (href) => {
+    if(href == null || !Text.startsWith(href, discussionPrefix)) { ^false }
+    number: Text.slice(href, discussionPrefix.size(), href.size())
+    if(number.size() < 1 || number.size() > 12 || number[0] == "0") { ^false }
+    Text.parseUnsignedDecimal(number, null) != null
+}
+
+isAtom: (node, name) => {
+    node.kind == "element" && node.name.localName == name && node.name.namespaceURI == atom
+}
+
+children: (node, name) => { Arrays.filter(node.children, (child) => { isAtom(child, name) }) }
+
+firstChild: (node, name) => {
+    found: children(node, name)
+    if(found.size() == 0) { null } else { found[0] }
+}
+
+collectText: (node, parts) => {
+    node.children.each((child) => {
+        if(child.kind == "text" || child.kind == "cdata") { Acc.append(parts, child.value) }
+        if(child.kind == "element") { collectText(child, parts) }
+    })
+    null
+}
+
+textOf: (node) => {
+    if(node == null) { ^"" }
+    parts: Acc.create()
+    collectText(node, parts)
+    Text.trimAscii(Text.join(Acc.finish(parts), ""))
+}
+
+attribute: (node, name) => {
+    found: null
+    node.attributes.each((attr) => {
+        if(attr.name.localName == name && attr.name.namespaceURI == null) { found = attr.value }
+    })
+    found
+}
+
+// Markup removed as plain text; script/style content is dropped. Lookahead
+// uses bounded matching, so short remaining suffixes are safe.
+stripMarkup: (value) => {
+    lower: Text.lowerAscii(value)
+    out: Text.builder()
+    inTag: false
+    skipping: false
+    index: 0
+    while(index < value.size()) {
+        scalar: value[index]
+        if(!inTag && scalar == "<") {
+            inTag = true
+            if(Text.matchesAt(lower, "<script", index) || Text.matchesAt(lower, "<style", index)) { skipping = true }
+            if(Text.matchesAt(lower, "</script", index) || Text.matchesAt(lower, "</style", index)) { skipping = false }
+            Text.appendText(out, " ")
+        } else {
+            if(inTag) {
+                if(scalar == ">") { inTag = false }
+            } else {
+                if(!skipping) { Text.appendText(out, scalar) }
+            }
+        }
+        index = index + 1
+    }
+    Text.build(out)
+}
+
+discussionLink: (entry) => {
+    found: null
+    children(entry, "link").each((link) => {
+        rel: attribute(link, "rel")
+        href: attribute(link, "href")
+        if(found == null && (rel == null || rel == "alternate") && validDiscussion(href)) { found = href }
+    })
+    found
+}
+
+normalizeEntry: (entry) => {
+    title: Http.truncateScalars(Http.normalizeSpace(textOf(firstChild(entry, "title"))), 200)
+    href: discussionLink(entry)
+    published: firstChild(entry, "published")
+    stamp: textOf(if(published != null) { published } else { firstChild(entry, "updated") })
+    if(Text.endsWith(stamp, "+00:00")) { stamp = Text.slice(stamp, 0, stamp.size() - 6) + "Z" }
+    seconds: Releases.utcSeconds(stamp)
+    if(title.size() == 0 || href == null || seconds == null) { ^null }
+    summaryNode: firstChild(entry, "summary")
+    if(summaryNode == null) { summaryNode = firstChild(entry, "content") }
+    {
+        title: title
+        href: href
+        date: Text.slice(stamp, 0, 10)
+        summary: Http.truncateScalars(Http.normalizeSpace(stripMarkup(textOf(summaryNode))), 240)
+        seconds: seconds
+    }
+}
+
+failed: () => {
+    {
+        ok: false
+    }
+}
+
+// Feed bytes -> { ok: true, entries } or { ok: false }.
+normalize: (bytes) => {
+    text: Text.decodeUtf8(bytes)
+    if(text == null || text.size() == 0) { ^failed() }
+    // DTD and entity declarations are never admitted from an external feed.
+    if(Text.contains(text, "<!DOCTYPE") || Text.contains(text, "<!ENTITY")) { ^failed() }
+    document: Error.handle(() => { XML.parse(text) }, (error) => { null })
+    if(document == null) { ^failed() }
+    root: document.root
+    if(root == null || !isAtom(root, "feed")) { ^failed() }
+    nodes: children(root, "entry")
+    if(nodes.size() > maxFeedEntries) { ^failed() }
+    collected: Acc.create()
+    seen: Map()
+    nodes.each((node) => {
+        entry: normalizeEntry(node)
+        if(entry != null && !seen.containsKey(entry.href)) {
+            seen[entry.href] = true
+            Acc.append(collected, entry)
+        }
+    })
+    all: Acc.finish(collected)
+    // Never accept a silently rejected non-empty feed.
+    if(nodes.size() > 0 && all.size() == 0) { ^failed() }
+    ordered: Arrays.sort(all, (left, right) => { left.seconds > right.seconds })
+    count: if(ordered.size() > maxOutputEntries) { maxOutputEntries } else { ordered.size() }
+    selected: Arrays.map(Arrays.slice(ordered, 0, count), (entry) => {
+        {
+            title: entry.title
+            href: entry.href
+            date: entry.date
+            summary: entry.summary
+        }
+    })
+    {
+        ok: true
+        entries: selected
+    }
+}
+
+envelope: (state, entries) => {
+    nodes: Arrays.map(entries, (entry) => {
+        Json.obj(Array(
+            Array("title", Json.str(entry.title)),
+            Array("href", Json.str(entry.href)),
+            Array("date", Json.str(entry.date)),
+            Array("summary", Json.str(entry.summary))
+        ))
+    })
+    Json.encodeBytes(Json.obj(Array(
+        Array("schemaVersion", Json.int(1)),
+        Array("state", Json.str(state)),
+        Array("entries", Json.arr(nodes))
+    )))
+}

@@ -1,0 +1,103 @@
+// JSON boundary helpers around the Standard Library semantic node model
+//
+// Used only where external JSON enters the application and where public JSON
+// API responses are produced. Actor messages are never JSON. Object nodes
+// expose a Map, array nodes an Array, and number nodes
+// `value: { coefficient, exponent }`. No floating point is used.
+
+JSON: import("std:json/json")
+Text: import("./Text.protos")
+
+// Strict UTF-8 (JSON BOM policy: one initial BOM ignored), bounded, then the
+// Standard Library parser. Answers the root node or null.
+parseBytes: (bytes, maxBytes) => {
+    if(bytes == null || bytes.size() == 0 || bytes.size() > maxBytes) { ^null }
+    text: Text.decodeUtf8(bytes)
+    if(text == null) { ^null }
+    // Invalid JSON text is an admission failure at this external boundary.
+    Error.handle(() => { JSON.parse(text) }, (error) => { null })
+}
+
+isNull: (node) => { node != null && node.kind == "null" }
+
+members: (node) => {
+    if(node == null || node.kind != "object") { ^null }
+    node.value
+}
+
+// The member node, or null when the member is absent (a present JSON null
+// is answered as its null node, see isNull).
+field: (node, name) => {
+    map: members(node)
+    if(map == null || !map.containsKey(name)) { ^null }
+    map[name]
+}
+
+hasField: (node, name) => {
+    map: members(node)
+    map != null && map.containsKey(name)
+}
+
+exactFields: (node, names) => {
+    map: members(node)
+    if(map == null || map.size() != names.size()) { ^false }
+    ok: true
+    names.each((name) => { if(!map.containsKey(name)) { ok = false } })
+    ok
+}
+
+items: (node) => {
+    if(node == null || node.kind != "array") { ^null }
+    node.value
+}
+
+string: (node) => {
+    if(node == null || node.kind != "string") { ^null }
+    node.value
+}
+
+boolean: (node) => {
+    if(node == null || node.kind != "boolean") { ^null }
+    node.value
+}
+
+// Exact integral value within [minimum, maximum] or null.
+integer: (node, minimum, maximum) => {
+    if(node == null || node.kind != "number") { ^null }
+    value: node.value.coefficient
+    exponent: node.value.exponent
+    limit: if(maximum > 0 - minimum) { maximum } else { 0 - minimum }
+    if(exponent > 18 || exponent < 0 - 400) { ^null }
+    while(exponent > 0) {
+        if(value == 0) { exponent = 0 } else {
+            // Intermediate magnitude bound before each multiplication.
+            if(value > limit || value < 0 - limit) { ^null }
+            value = value * 10
+            exponent = exponent - 1
+        }
+    }
+    while(exponent < 0) {
+        if(value.mod(10) != 0) { ^null }
+        value = value.div(10)
+        exponent = exponent + 1
+    }
+    if(value < minimum || value > maximum) { ^null }
+    value
+}
+
+stringField: (node, name) => { string(field(node, name)) }
+integerField: (node, name, minimum, maximum) => { integer(field(node, name), minimum, maximum) }
+booleanField: (node, name) => { boolean(field(node, name)) }
+itemsField: (node, name) => { items(field(node, name)) }
+
+// ---------------------------------------------------------------------------
+// Construction for public API responses
+
+nul: () => { JSON.nullValue() }
+bool: (value) => { JSON.boolean(value) }
+str: (value) => { JSON.string(value) }
+int: (value) => { JSON.number(value, 0) }
+optionalStr: (value) => { if(value == null) { JSON.nullValue() } else { JSON.string(value) } }
+arr: (nodes) => { JSON.array(...nodes) }
+obj: (pairs) => { JSON.object(...pairs) }
+encodeBytes: (node) => { Encoding.UTF8.encode(JSON.encode(node)) }

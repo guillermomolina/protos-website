@@ -1,0 +1,511 @@
+// RootActor behavior of the website service
+//
+// The RootActor owns every capability (Network, Resolver, Timing, Clock, the
+// confined Filesystem, TLS anchors), outbound coordination, the catalog
+// generation, the caches and the fixed assets. Workers call it with
+// `ref.request("operation", ...arguments)` and receive ordinary transferable
+// data only; never resources, Closures, Futures, capabilities, module
+// references or JSON-encoded messages.
+//
+// Refresh coordination: per logical key at most one refresh, run as its own
+// RootActor turn (`runRefresh`) through an ordinary self request. Callers for
+// the same key join its Future. A turn suspended in Future.value() lets other
+// turns run; no lock exists.
+
+Host: import("std:http/host").Host
+IpAddresses: import("std:network/ip_addresses")
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Json: import("./Json.protos")
+Text: import("./Text.protos")
+Cache: import("./Cache.protos")
+Upstreams: import("./Upstreams.protos")
+Catalog: import("./Catalog.protos")
+Documents: import("./Documents.protos")
+Releases: import("./Releases.protos")
+Announcements: import("./Announcements.protos")
+ProjectStatus: import("./ProjectStatus.protos")
+D064: import("./D064.protos")
+Assets: import("./Assets.protos")
+
+githubJson: "application/vnd.github+json"
+
+unavailable: (reason) => {
+    {
+        status: "unavailable"
+        reason: reason
+    }
+}
+
+loadFailure: (reason) => {
+    {
+        ok: false
+        reason: reason
+    }
+}
+
+// capabilities: bootstrap-local record { network, resolver, timing, clock,
+// filesystem }; handlerRef: resolved Handler module reference; output: the
+// bootstrap-provided line writer. All three stay in this Actor.
+make: (capabilities, handlerRef, output) => {
+    {
+        network: capabilities.network
+        resolver: capabilities.resolver
+        timing: capabilities.timing
+        clock: capabilities.clock
+        filesystem: capabilities.filesystem
+        handlerRef: handlerRef
+        output: output
+
+        host: null
+        ready: false
+        startFailure: null
+        prepared: null
+        upstreams: null
+
+        metadata: Cache.makeCache("metadata", 16777216, 64)
+        sources: Cache.makeCache("sources", Config.caches.sourceBytes, Config.caches.sourceEntries)
+        backoff: Cache.makeBackoff()
+        inFlight: Cache.makeInFlight(Config.caches.sourceEntries + 16)
+        // key -> { generation, descriptor } for source refreshes.
+        pendingDescriptors: Map()
+
+        now: () => { this.timing.monotonicNanoseconds() }
+
+        report: (message) => {
+            Error.handle(() => { this.output(message) }, (error) => { null })
+            null
+        }
+
+        // ------------------------------------------------------------------
+        // Lifecycle
+
+        fail: (reason) => {
+            this.ready = false
+            this.startFailure = reason
+            this.report("PROTOS_WEBSITE_START=FAIL " + reason)
+            null
+        }
+
+        start: () => {
+            loaded: Assets.load(this.filesystem)
+            if(!loaded.ok) { ^this.fail("prepared data unavailable: " + loaded.missing) }
+            if(!Arrays.contains(Config.listen.admittedAddresses, loaded.listen.address)) {
+                ^this.fail("listen address is not an admitted IPv4 binding")
+            }
+            this.prepared = loaded
+            this.upstreams = Upstreams.make(this.network, this.resolver, this.timing, this.clock, loaded.certificates)
+            started: Error.handle(() => {
+                address: IpAddresses.parse(loaded.listen.address)
+                listener: this.network.listenTcp(
+                    ipVersion: 4,
+                    address: address,
+                    port: loaded.listen.port
+                ).value()
+                this.host = Host.owningWithFactory(
+                    listener,
+                    this.handlerRef,
+                    "makeHandler",
+                    { data: Actor.current() },
+                    workers: Config.http.workers,
+                    maxConnections: Config.http.maxConnections,
+                    maxPendingAccepts: Config.http.maxPendingAccepts,
+                    limits: {
+                        maxRequestLineBytes: Config.http.maxRequestLineBytes
+                        maxHeaderBytes: Config.http.maxHeaderBytes
+                        maxHeaderFields: Config.http.maxHeaderFields
+                        maxRequestBodyBytes: Config.http.maxRequestBodyBytes
+                    }
+                )
+                this.host.ready().value()
+                true
+            }, (error) => { false })
+            if(!started) { ^this.fail("listener or HTTP Host startup failed") }
+            // Readiness covers local hosting and fixed assets only.
+            this.ready = true
+            this.report("PROTOS_WEBSITE_READY http://" + loaded.listen.address + ":" + Text.decimal(loaded.listen.port) + "/")
+            null
+        }
+
+        shutdown: (mode) => {
+            if((mode != "drain" && mode != "abort") || this.host == null) { ^false }
+            this.ready = false
+            this.host.shutdown(mode).value()
+            true
+        }
+
+        retireExchange: (id) => {
+            this.upstreams.awaitRetirement(id)
+            null
+        }
+
+        health: () => {
+            {
+                ready: this.ready
+                failure: this.startFailure
+                assets: if(this.prepared == null) { 0 } else { this.prepared.assets.size() }
+                outbound: if(this.upstreams == null) { null } else { this.upstreams.snapshot() }
+                metadataEntries: this.metadata.size()
+                sourceEntries: this.sources.size()
+                inFlight: this.inFlight.size()
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Static data for Workers
+
+        asset: (path) => {
+            if(this.prepared == null) { ^null }
+            this.prepared.assets.atIfAbsent(path, () => { null })
+        }
+
+        site: () => {
+            if(this.prepared == null) { ^null }
+            {
+                shell: this.prepared.shell
+                content: this.prepared.content
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Generic cached refresh
+
+        backoffFor: (key) => {
+            if(key == "release" || key == "news") { ^Config.backoff.releaseFailureNanoseconds }
+            if(key == "issues" || key == "actions") { ^Config.backoff.projectStatusFailureNanoseconds }
+            if(key == "catalog") { ^Config.backoff.catalogFailureNanoseconds }
+            if(key == "d064") { ^Config.backoff.d064FailureNanoseconds }
+            Config.backoff.documentFailureNanoseconds
+        }
+
+        cacheFor: (key) => { if(Text.startsWith(key, "source:")) { this.sources } else { this.metadata } }
+
+        // Revalidated after any suspension: never answers an entry that
+        // expired while waiting.
+        fallback: (cache, key, reason) => {
+            entry: cache.lookup(key, this.now()).entry
+            if(entry == null) { ^unavailable(reason) }
+            {
+                status: "ok"
+                state: "stale"
+                payload: entry.payload
+                label: "STALE"
+            }
+        }
+
+        // Answers { status: "ok", state, payload, label } or unavailable.
+        // descriptor: loader input for source keys (null otherwise).
+        obtain: (key, descriptor) => {
+            cache: this.cacheFor(key)
+            found: cache.lookup(key, this.now())
+            if(found.state == "fresh") {
+                ^{
+                    status: "ok"
+                    state: "fresh"
+                    payload: found.entry.payload
+                    label: "HIT"
+                }
+            }
+            if(this.backoff.active(key, this.now())) { ^this.fallback(cache, key, "backoff") }
+
+            // Uninterrupted segment: admission, generation, scheduling and
+            // registration happen before the first suspension.
+            work: this.inFlight.current(key)
+            if(work == null) {
+                if(!this.inFlight.canAdmit(key)) { ^this.fallback(cache, key, "in-flight-capacity") }
+                generation: cache.nextGeneration(key)
+                if(descriptor != null) {
+                    this.pendingDescriptors[key] = {
+                        generation: generation
+                        descriptor: descriptor
+                    }
+                }
+                future: Error.handle(() => { Actor.current().request("runRefresh", key, generation) }, (error) => { null })
+                if(future == null) {
+                    this.forgetDescriptor(key, generation)
+                    ^this.fallback(cache, key, "schedule-failed")
+                }
+                work = this.inFlight.begin(key, generation, future)
+            }
+
+            outcome: Error.handle(() => { work.future.value() }, (error) => { loadFailure("refresh-failed") })
+            if(outcome.ok && cache.isCurrentGeneration(key, work.generation)) {
+                ^{
+                    status: "ok"
+                    state: "fresh"
+                    payload: outcome.payload
+                    label: "MISS"
+                }
+            }
+            this.fallback(cache, key, if(outcome.ok) { "superseded" } else { outcome.reason })
+        }
+
+        forgetDescriptor: (key, generation) => {
+            if(this.pendingDescriptors.containsKey(key) && this.pendingDescriptors[key].generation == generation) {
+                this.pendingDescriptors.remove(key)
+            }
+            null
+        }
+
+        // Own RootActor turn. Always releases its own in-flight ownership; a
+        // failure never overwrites last-known-good data, and an obsolete
+        // generation never touches newer backoff or descriptor state.
+        runRefresh: (key, generation) => {
+            cache: this.cacheFor(key)
+            result: loadFailure("interrupted")
+            (() => {
+                result = Error.handle(() => { this.load(key, generation) }, (error) => { loadFailure("loader-error") })
+                if(cache.isCurrentGeneration(key, generation)) {
+                    if(result.ok) {
+                        cache.insert(key, generation, result.identity, result.payload, result.cost, this.now(),
+                            Config.caches.freshNanoseconds, Config.caches.maxStaleNanoseconds)
+                        this.backoff.clear(key)
+                    } else {
+                        this.backoff.set(key, this.now(), this.backoffFor(key))
+                    }
+                }
+            }).ensure(() => {
+                this.inFlight.finish(key, generation)
+                this.forgetDescriptor(key, generation)
+            })
+            result
+        }
+
+        load: (key, generation) => {
+            if(key == "catalog") { ^this.loadCatalog() }
+            if(key == "release") { ^this.loadRelease() }
+            if(key == "news") { ^this.loadNews() }
+            if(key == "issues") { ^this.loadStatus("issues", ProjectStatus.issuesEndpoint) }
+            if(key == "actions") { ^this.loadStatus("actions", ProjectStatus.actionsEndpoint) }
+            if(key == "d064") { ^this.loadD064() }
+            if(Text.startsWith(key, "source:") && this.pendingDescriptors.containsKey(key)) {
+                pending: this.pendingDescriptors[key]
+                if(pending.generation == generation) { ^this.loadSource(pending.descriptor) }
+            }
+            loadFailure("unknown-key")
+        }
+
+        githubGet: (url, maximum) => {
+            this.upstreams.get(url, Array(Http.header("Accept", githubJson)), maximum)
+        }
+
+        loadCatalog: () => {
+            commit: this.githubGet(Catalog.commitEndpoint, Config.catalog.maxCommitResponseBytes)
+            if(!commit.ok || commit.status != 200) { ^loadFailure("commit-unavailable") }
+            snapshot: Catalog.normalizeCommit(Json.parseBytes(commit.body, Config.catalog.maxCommitResponseBytes))
+            if(snapshot == null) { ^loadFailure("commit-identity") }
+            previous: this.metadata.lookup("catalog", this.now()).entry
+            if(previous != null && previous.payload.snapshot.treeSha == snapshot.treeSha) {
+                // Unchanged tree identity: reuse the admitted entries.
+                old: previous.payload.catalog
+                ^{
+                    ok: true
+                    identity: snapshot.revision
+                    cost: previous.cost
+                    payload: {
+                        snapshot: snapshot
+                        catalog: {
+                            schemaVersion: 1
+                            kind: old.kind
+                            repository: old.repository
+                            revision: snapshot.revision
+                            treeSha: snapshot.treeSha
+                            entries: old.entries
+                        }
+                    }
+                }
+            }
+            tree: this.githubGet(Catalog.treeEndpoint(snapshot.treeSha), Config.catalog.maxTreeResponseBytes)
+            if(!tree.ok || tree.status != 200) { ^loadFailure("tree-unavailable") }
+            admitted: Catalog.admitTree(snapshot, tree.body)
+            if(!admitted.ok) { ^loadFailure(admitted.reason) }
+            {
+                ok: true
+                identity: snapshot.revision
+                cost: tree.body.size()
+                payload: {
+                    snapshot: snapshot
+                    catalog: admitted.catalog
+                }
+            }
+        }
+
+        loadSource: (descriptor) => {
+            response: this.upstreams.get(descriptor.rawUrl, Array(Http.header("Accept", "text/plain")), Config.documents.maxSourceBytes)
+            if(!response.ok) { ^loadFailure(response.reason) }
+            normalized: Documents.normalize(descriptor, response.status, response.body)
+            if(!normalized.ok) { ^loadFailure("source-invalid") }
+            {
+                ok: true
+                identity: descriptor.blobSha
+                cost: response.body.size()
+                payload: normalized.document
+            }
+        }
+
+        loadRelease: () => {
+            response: this.githubGet(Releases.endpoint, Config.responseBytes.release)
+            if(!response.ok || response.status != 200) { ^loadFailure("release-unavailable") }
+            release: Releases.normalize(Json.parseBytes(response.body, Config.responseBytes.release))
+            if(release == null) { ^loadFailure("release-invalid") }
+            {
+                ok: true
+                identity: release.tag
+                cost: 4096
+                payload: release
+            }
+        }
+
+        loadNews: () => {
+            response: this.upstreams.get(Announcements.feedUrl, Array(Http.header("Accept", "application/atom+xml")), Config.responseBytes.announcements)
+            if(!response.ok || response.status != 200) { ^loadFailure("news-unavailable") }
+            normalized: Announcements.normalize(response.body)
+            if(!normalized.ok) { ^loadFailure("news-invalid") }
+            {
+                ok: true
+                identity: "news"
+                cost: 16384
+                payload: normalized.entries
+            }
+        }
+
+        loadStatus: (kind, url) => {
+            response: this.githubGet(url, Config.responseBytes.projectStatus)
+            if(!response.ok || response.status != 200) { ^loadFailure(kind + "-unavailable") }
+            node: Json.parseBytes(response.body, Config.responseBytes.projectStatus)
+            normalized: if(kind == "issues") { ProjectStatus.normalizeIssues(node) } else { ProjectStatus.normalizeRuns(node) }
+            if(!normalized.ok) { ^loadFailure(kind + "-invalid") }
+            {
+                ok: true
+                identity: kind
+                cost: 32768
+                payload: normalized.entries
+            }
+        }
+
+        loadD064: () => {
+            upstreams: this.upstreams
+            get: (url, headers, maximum) => { upstreams.get(url, headers, maximum) }
+            indexResponse: upstreams.get(D064.indexUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Index)
+            if(!indexResponse.ok || indexResponse.status != 200) { ^loadFailure("index-unavailable") }
+            index: D064.admitIndex(indexResponse.body)
+            if(!index.ok) { ^loadFailure(index.reason) }
+            previous: this.metadata.lookup("d064", this.now()).entry
+            if(previous != null && previous.payload.lock.d064ManifestDigest == index.active.d064ManifestDigest) {
+                ^{
+                    ok: true
+                    identity: index.active.d064ManifestDigest
+                    cost: previous.cost
+                    payload: previous.payload
+                }
+            }
+            fetched: D064.fetchPublication(get, index.active)
+            if(!fetched.ok) { ^loadFailure(fetched.reason) }
+            {
+                ok: true
+                identity: index.active.d064ManifestDigest
+                cost: fetched.bytes.size() * 3
+                payload: {
+                    lock: index.active
+                    model: D064.model(index.active, fetched.root)
+                    root: fetched.root
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Service operations for Workers
+
+        catalog: (knownRevision) => {
+            result: this.obtain("catalog", null)
+            if(result.status != "ok") { ^result }
+            payload: result.payload
+            same: knownRevision == payload.snapshot.revision
+            {
+                status: "ok"
+                state: result.state
+                label: result.label
+                revision: payload.snapshot.revision
+                snapshot: payload.snapshot
+                unchanged: same
+                catalog: if(same) { null } else { payload.catalog }
+            }
+        }
+
+        development: () => {
+            result: this.obtain("catalog", null)
+            if(result.status != "ok") { ^result }
+            {
+                status: "ok"
+                state: result.state
+                label: result.label
+                snapshot: result.payload.snapshot
+            }
+        }
+
+        // A document is never fetched for a generation other than the one
+        // the Worker captured.
+        document: (revision, path) => {
+            current: this.metadata.lookup("catalog", this.now()).entry
+            if(current == null) { ^unavailable("catalog") }
+            catalog: current.payload.catalog
+            if(catalog.revision != revision) {
+                ^{
+                    status: "generation-changed"
+                    revision: catalog.revision
+                }
+            }
+            descriptor: Documents.select(catalog, path)
+            if(descriptor.error != null) {
+                ^{
+                    status: "not-found"
+                }
+            }
+            result: this.obtain(Documents.cacheKey(descriptor), descriptor)
+            if(result.status != "ok") { ^result }
+            document: result.payload
+            if(document.revision != revision || document.path != path || document.blobSha != descriptor.blobSha) {
+                ^unavailable("identity")
+            }
+            {
+                status: "ok"
+                state: result.state
+                label: result.label
+                document: document
+            }
+        }
+
+        simple: (key) => {
+            result: this.obtain(key, null)
+            if(result.status != "ok") { ^result }
+            {
+                status: "ok"
+                state: result.state
+                label: result.label
+                data: result.payload
+            }
+        }
+
+        release: () => { this.simple("release") }
+        announcements: () => { this.simple("news") }
+        issues: () => { this.simple("issues") }
+        actions: () => { this.simple("actions") }
+
+        publishedApi: (knownDigest, includeEnvelope) => {
+            result: this.obtain("d064", null)
+            if(result.status != "ok") { ^result }
+            payload: result.payload
+            same: knownDigest == payload.lock.d064ManifestDigest
+            {
+                status: "ok"
+                state: result.state
+                label: result.label
+                lock: payload.lock
+                unchanged: same
+                model: if(same) { null } else { payload.model }
+                envelope: if(includeEnvelope) { D064.envelope(result.state, payload.lock, payload.root) } else { null }
+            }
+        }
+    }
+}

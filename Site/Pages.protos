@@ -1,0 +1,647 @@
+// Page models for every HTML representation
+//
+// Each function answers { title, description, canonicalPath, indexable, body }
+// whose body is a `std:html` node. Variable data only enters markup through
+// `std:html` constructors. Interactive controls outside the admitted HTML
+// vocabulary (buttons, inputs, selects) are added by public/assets/site.js as
+// progressive enhancement; every page is complete without JavaScript.
+
+Html: import("std:html")
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Text: import("./Text.protos")
+Catalog: import("./Catalog.protos")
+Markdown: import("./Markdown.protos")
+Highlighting: import("./Highlighting.protos")
+Render: import("./Render.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+repository: "https://github.com/guillermomolina/protos"
+releasesPage: repository + "/releases"
+announcementsArchive: "https://github.com/guillermomolina/protos/discussions/categories/announcements"
+installerUrl: "https://raw.githubusercontent.com/guillermomolina/protos/main/dist/install.sh"
+siteDescription: "Protos is an experimental prototype-based programming language built from a small set of composable mechanisms."
+
+nativeFirstRun: Text.join(Array(
+    "curl -fsSLo protos-install.sh '" + installerUrl + "'",
+    "sh protos-install.sh",
+    "\"$HOME/.local/bin/protos\" --version",
+    "\"$HOME/.local/bin/protos\" -e 'print(\"Hello, Protos!\")'"
+), "\n")
+
+a: (href, ...children) => { Html.a(%{ "href": href }, ...children) }
+external: (href, ...children) => {
+    Html.a(%{
+        "href": href
+        "rel": "noreferrer"
+    }, ...children)
+}
+el: (name, cssClass, ...children) => { Html.element(name, %{ "class": cssClass }, ...children) }
+shortSha: (sha) => { Text.slice(sha, 0, 12) }
+
+page: (title, description, path, indexable, body) => {
+    {
+        title: title
+        description: description
+        canonicalPath: path
+        indexable: indexable
+        body: body
+    }
+}
+
+mainElement: (...children) => { Html.element("main", %{ "id": "main" }, ...children) }
+
+// ---------------------------------------------------------------------------
+// Site navigation
+
+navigation: [
+    ["Learn", [
+        ["Learn Protos", "/learn/"],
+        ["Try Protos", "/learn/getting-started/"],
+        ["Programming guide", "/learn/guide/"],
+        ["Tutorials", "/learn/tutorials/"],
+        ["Examples", "/learn/examples/"]
+    ]],
+    ["Reference", [
+        ["Reference", "/reference/"],
+        ["Language reference", "/reference/language/"],
+        ["Standard library", "/reference/standard-library/"],
+        ["Standard-library API", "/reference/standard-library/api/"],
+        ["Standard-library source", "/reference/standard-library/source/"],
+        ["Documentation catalog", "/docs/live/"]
+    ]],
+    ["Design", [["Design", "/design/"]]],
+    ["Community", [
+        ["Community", "/community/"],
+        ["News", "/community/news/"]
+    ]]
+]
+
+sidebar: (currentPath) => {
+    groups: Arrays.map(navigation, (group) => {
+        links: Arrays.map(group[1], (item) => {
+            attributes: if(item[1] == currentPath) {
+                %{
+                    "href": item[1]
+                    "aria-current": "page"
+                }
+            } else { %{ "href": item[1] } }
+            Html.element("li", Html.a(attributes, item[0]))
+        })
+        Html.element("section", %{ "class": "sidebar-group" }, Html.element("h2", group[0]), Html.element("ul", ...links))
+    })
+    Html.fragment(...groups)
+}
+
+docPage: (title, description, path, indexable, currentPath, article, headings) => {
+    page(title, description, path, indexable, mainElement(Render.docLayout(sidebar(currentPath), article, headings)))
+}
+
+// ---------------------------------------------------------------------------
+// Homepage (port of the previous index page)
+
+principles: [
+    ["One object-and-slot model", "Ordinary object state, module bindings, and lexical bindings all use slots instead of unrelated storage concepts."],
+    ["Creation is not modification", "The language keeps intent explicit: : creates a slot, while = modifies an existing eligible slot."],
+    ["Closures are the executable value", "Methods are an invocation role of closures, not a second callable value category."],
+    ["Scale by composition", "Futures, structured tasks, isolated parallel execution, and Actors extend the same object/message/closure universe."]
+]
+
+syntax: (kind, text) => { el("span", "syntax-" + kind, text) }
+
+codePanel: () => {
+    code: Html.element("code",
+        syntax("name", "animal"), ": {\n    ",
+        syntax("name", "alive"), ": ", syntax("value", "true"), "\n\n    ",
+        syntax("name", "speak"), ": () => {\n        ",
+        syntax("call", "print"), "(name)\n    }\n}\n\n",
+        syntax("name", "dog"), ": animal {\n    ",
+        syntax("name", "name"), ": ", syntax("string", "\"Rex\""), "\n}\n\ndog.",
+        syntax("call", "speak"), "()")
+    Html.element("div", %{
+        "class": "code-panel"
+        "aria-label": "Protos delegation example"
+    },
+        el("div", "code-panel-header", Html.element("span", "Objects delegate directly"), el("span", "code-source", "first look")),
+        Html.element("pre", code),
+        el("p", "code-caption", Html.element("code", "dog"), " delegates to ", Html.element("code", "animal"),
+            ". The inherited closure runs with ", Html.element("code", "dog"), " as its receiver."))
+}
+
+releaseHref: (release, key) => {
+    if(release == null) { ^releasesPage }
+    if(key == "native" || key == "nativeArchive") { ^release.native.url }
+    if(key == "portable" || key == "portableArchive") { ^release.portable.url }
+    if(key == "nativeChecksum") { ^release.nativeChecksum.url }
+    if(key == "portableChecksum") { ^release.portableChecksum.url }
+    release.url
+}
+
+releaseLink: (release, key, text, cssClass) => {
+    href: releaseHref(release, key)
+    if(cssClass == null) {
+        ^Html.a(%{
+            "href": href
+            "data-live-release": key
+        }, text)
+    }
+    Html.a(%{
+        "href": href
+        "data-live-release": key
+        "class": cssClass
+    }, text)
+}
+
+newsCards: (news, maximum) => {
+    if(news == null) { ^Array() }
+    count: if(news.entries.size() > maximum) { maximum } else { news.entries.size() }
+    Arrays.map(Arrays.slice(news.entries, 0, count), (entry) => {
+        summary: if(entry.summary.size() == 0) { "Read the announcement on GitHub Discussions." } else { entry.summary }
+        el("article", "news-card", el("p", "news-date", entry.date), Html.element("h3", external(entry.href, entry.title)), Html.p(summary))
+    })
+}
+
+monthNames: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+dateText: (iso) => {
+    month: Text.parseUnsignedDecimal(Text.slice(iso, 5, 7), 12)
+    day: Text.parseUnsignedDecimal(Text.slice(iso, 8, 10), 31)
+    if(month == null || month < 1 || day == null) { ^Text.slice(iso, 0, 10) }
+    monthNames[month - 1] + " " + Text.decimal(day) + ", " + Text.slice(iso, 0, 4)
+}
+
+activityItem: (kind, entry) => {
+    if(kind == "issues") {
+        ^Html.element("li",
+            external(entry.href, "#" + Text.decimal(entry.number) + " · " + entry.title),
+            el("span", "project-signal-detail", "Updated ",
+                Html.element("time", %{ "datetime": entry.updatedAt }, dateText(entry.updatedAt))))
+    }
+    state: if(entry.status == "completed") { if(entry.conclusion == null) { "completed" } else { entry.conclusion } } else { entry.status }
+    tail: if(entry.branch == null) { "" } else { " · " + entry.branch }
+    Html.element("li",
+        external(entry.href, entry.name),
+        el("span", "project-signal-detail", "Workflow run: " + Text.replaceAll(state, "_", " ") + " · ",
+            Html.element("time", %{ "datetime": entry.createdAt }, dateText(entry.createdAt)), tail))
+}
+
+activityPanel: (kind, title, status, moreHref, moreText, fallback) => {
+    items: if(status == null) { Array() } else { Arrays.map(status.entries, (entry) => { activityItem(kind, entry) }) }
+    stateText: if(status == null) { fallback } else {
+        if(items.size() == 0) { "No entries in this recent GitHub sample. Browse GitHub for the full history." } else {
+            if(status.state == "stale") { "Cached snapshot · GitHub may have newer activity." } else { "Recent public GitHub activity · sampled, not a complete history." }
+        }
+    }
+    list: Html.element("ul", %{
+        "class": "project-signal-list"
+        "data-project-status-list": kind
+        "hidden": items.size() == 0
+    }, ...items)
+    Html.element("article", %{
+        "class": "project-signal"
+        "aria-labelledby": "project-" + kind + "-title"
+    },
+        Html.element("h3", %{ "id": "project-" + kind + "-title" }, title),
+        Html.element("p", %{
+            "class": "project-signal-state"
+            "role": "status"
+            "aria-live": "polite"
+            "data-project-status-state": kind
+        }, stateText),
+        list,
+        Html.a(%{
+            "class": "project-signal-more"
+            "href": moreHref
+            "rel": "noreferrer"
+        }, moreText))
+}
+
+// live: { release, news, issues, actions } (each may be null).
+home: (live) => {
+    release: live.release
+    cards: newsCards(live.news, 3)
+    newsStatus: if(cards.size() == 0) { "Latest announcements are available on GitHub Discussions." } else { "" }
+
+    hero: el("section", "hero", el("div", "shell hero-grid",
+        el("div", "hero-copy",
+            el("p", "eyebrow", "Experimental prototype-based programming language"),
+            Html.h1("A small set of composable mechanisms."),
+            el("p", "hero-lede", "Protos is built around objects, slots, delegation, messages, execution contexts, closures, Futures, and Actors. There are no classes: objects delegate directly to other objects."),
+            Html.element("div", %{
+                "class": "maturity"
+                "aria-label": "Project maturity"
+            },
+                Html.element("span", "Core language: experimental"),
+                Html.element("span", "Reference implementation: active development"),
+                Html.element("span", %{
+                    "data-live-release": "version"
+                    "aria-live": "polite"
+                }, "Latest published prerelease")),
+            el("div", "hero-actions",
+                Html.a(%{
+                    "class": "button primary"
+                    "href": "#try-protos"
+                }, "Try Protos"),
+                releaseLink(release, "native", "Download Native", "button secondary"),
+                releaseLink(release, "notes", "Releases and checksums →", "text-action")),
+            Html.element("ul", %{
+                "class": "release-notes"
+                "aria-label": "Download options"
+            },
+                Html.element("li", "Native: Linux x86_64, no external JDK. Check the current release requirements."),
+                Html.element("li", "Portable JVM: ", releaseLink(release, "portable", "Download portable distribution", null),
+                    ". Requires the supported external GraalVM/JDK."),
+                Html.element("li", "Core language remains experimental."))),
+        codePanel()))
+
+    quickstart: Html.element("section", %{
+        "id": "try-protos"
+        "class": "quickstart"
+        "aria-labelledby": "try-title"
+    }, el("div", "shell",
+        el("div", "quickstart-heading",
+            el("p", "eyebrow", "Your first program"),
+            Html.element("h2", %{ "id": "try-title" }, "Try Protos."),
+            Html.p("Use the official Protos installer to select, verify and install a compatible published Native prerelease from GitHub."),
+            Html.p("Download the installer with curl; it checks its required system tools and platform compatibility before installation.")),
+        el("div", "quickstart-grid",
+            el("article", "quickstart-card",
+                Html.element("h3", "Native Linux x86_64 — recommended"),
+                Html.p("No external JDK. The official installer checks the release's glibc and CPU requirements."),
+                el("p", "quickstart-links",
+                    releaseLink(release, "nativeArchive", "Download ZIP", null),
+                    releaseLink(release, "nativeChecksum", "SHA-256", null)),
+                // The copy button is inserted here by site.js.
+                Html.element("div", %{
+                    "class": "quickstart-toolbar"
+                    "data-copy-toolbar": "native"
+                }, Html.element("span", "Terminal"), Html.element("span", %{
+                    "data-copy-status": ""
+                    "role": "status"
+                    "aria-live": "polite"
+                })),
+                el("pre", "quickstart-terminal", Html.element("code", %{ "data-first-run": "native" }, nativeFirstRun))),
+            el("article", "quickstart-card",
+                Html.element("h3", "Portable JVM — compatibility fallback"),
+                Html.p("Requires the supported external GraalVM/JDK. Java is not bundled. Check the current release notes."),
+                el("p", "quickstart-links",
+                    releaseLink(release, "portableArchive", "Download ZIP", null),
+                    releaseLink(release, "portableChecksum", "SHA-256", null)),
+                Html.p("The official ", Html.element("code", "install.sh"), " installs Native, not Portable JVM. For this manual alternative, download the ZIP and its adjacent SHA-256 file from the same release using the links above. Verify the ZIP with ",
+                    Html.element("code", "sha256sum -c"), ", then extract it with ", Html.element("code", "unzip"), "."),
+                Html.p("Set ", Html.element("code", "JAVA_HOME"), " to your supported GraalVM/JDK, or select that runtime using ",
+                    Html.element("code", "PROTOS_JAVA"), " or ", Html.element("code", "PATH"), ". The launcher checks ",
+                    Html.element("code", "RUNTIME.txt"), "."))),
+        el("p", "quickstart-next", "For VS Code, Dev Containers and further examples, ", a("/docs/live/", "explore the documentation"), ".")))
+
+    thesis: Html.element("section", %{
+        "class": "thesis"
+        "aria-labelledby": "why-protos"
+    }, el("div", "shell",
+        el("div", "section-heading",
+            el("p", "eyebrow", "Why Protos?"),
+            Html.element("h2", %{ "id": "why-protos" }, "Fewer independent semantic rules."),
+            Html.p("The design aims to grow through composition rather than by adding a new language institution for every new capability.")),
+        el("div", "principle-grid", ...Arrays.map(principles, (item) => { el("article", "principle", Html.element("h3", item[0]), Html.p(item[1])) }))))
+
+    model: Html.element("section", %{
+        "class": "model"
+        "aria-labelledby": "model-title"
+    }, el("div", "shell model-grid",
+        Html.element("div", el("p", "eyebrow", "One universe"), Html.element("h2", %{ "id": "model-title" }, "Objects, slots, delegation, contexts.")),
+        el("div", "model-copy",
+            Html.p("Protos deliberately separates lexical lookup from receiver delegation while reusing the same slot mechanism. Reads may delegate; writes do not silently mutate an ancestor prototype."),
+            a("/design/", "Explore the design philosophy →"))))
+
+    news: Html.element("section", %{
+        "class": "latest-news"
+        "aria-labelledby": "latest-news-title"
+    }, el("div", "shell",
+        el("div", "section-heading news-heading",
+            el("p", "eyebrow", "Project milestones"),
+            Html.element("h2", %{ "id": "latest-news-title" }, "Latest news."),
+            Html.p("Official announcements from GitHub Discussions, updated automatically without rebuilding this website.")),
+        Html.element("p", %{
+            "data-live-news": "status"
+            "role": "status"
+        }, newsStatus),
+        Html.element("div", %{
+            "class": "news-grid"
+            "data-live-news": "cards"
+            "aria-live": "polite"
+        }, ...cards),
+        Html.a(%{
+            "class": "news-archive-link"
+            "href": announcementsArchive
+            "rel": "noreferrer"
+        }, "Browse all announcements on GitHub →")))
+
+    activity: Html.element("section", %{
+        "class": "project-activity"
+        "aria-labelledby": "project-activity-title"
+    }, el("div", "shell",
+        el("div", "section-heading project-activity-heading",
+            el("p", "eyebrow", "GitHub project activity"),
+            Html.element("h2", %{ "id": "project-activity-title" }, "Active development."),
+            Html.p("Recent open Issues and workflow runs. These are sampled signals, not a changelog or a statement that the full test suite passed.")),
+        el("div", "project-activity-grid",
+            activityPanel("issues", "Recently updated open issues", live.issues, repository + "/issues", "View all issues on GitHub →", "Browse live issues on GitHub."),
+            activityPanel("actions", "Recent workflow runs", live.actions, repository + "/actions", "View GitHub Actions →", "Browse workflow runs on GitHub."))))
+
+    next: el("section", "next", el("div", "shell next-inner",
+        Html.element("div", el("p", "eyebrow", "Start here"), Html.element("h2", "Read, run, then go deeper.")),
+        el("div", "next-actions", a("/learn/", "Learn"), a("/reference/", "Reference"), a("/community/", "Community"))))
+
+    page("Protos — Experimental prototype-based programming language", siteDescription, "/", true,
+        Html.element("main", %{
+            "id": "main"
+            "class": "home"
+        }, hero, quickstart, thesis, model, news, activity, next))
+}
+
+// ---------------------------------------------------------------------------
+// Website-owned editorial pages
+
+editorial: (source, path, catalog, revision) => {
+    meta: Markdown.frontMatter(source)
+    ctx: Markdown.makeContext(path, revision, catalog)
+    ctx.site = true
+    rendered: Markdown.render(meta.body, ctx)
+    title: if(meta.title == null) { "Protos" } else { meta.title }
+    description: if(meta.description == null) { siteDescription } else { meta.description }
+    docPage(title + " — Protos", description, path, true, path,
+        el("div", "doc-content markdown", rendered.node), rendered.headings)
+}
+
+// ---------------------------------------------------------------------------
+// Canonical documents
+
+provenance: (catalog, entry, state) => {
+    stale: if(state == "stale") { " · cached snapshot" } else { "" }
+    el("dl", "provenance",
+        Html.element("dt", "Repository"), Html.element("dd", external(repository, "guillermomolina/protos")),
+        Html.element("dt", "Commit"), Html.element("dd", Html.element("code", %{ "data-doc-revision": catalog.revision }, catalog.revision), stale),
+        Html.element("dt", "Tree"), Html.element("dd", Html.element("code", catalog.treeSha)),
+        Html.element("dt", "Blob"), Html.element("dd", Html.element("code", entry.blobSha)),
+        Html.element("dt", "Source"), Html.element("dd", external(repository + "/blob/" + catalog.revision + "/" + entry.path, "View exact source on GitHub")))
+}
+
+familyLabel: (name) => {
+    selected: Catalog.family(name)
+    if(selected == null) { name } else { selected.label }
+}
+
+document: (catalog, state, source) => {
+    entry: Catalog.entryFor(catalog, source.path)
+    ctx: Markdown.makeContext(source.path, catalog.revision, catalog)
+    rendered: if(source.contentKind == "markdown") {
+        Markdown.render(source.content, ctx)
+    } else {
+        {
+            node: Highlighting.codeBlock(source.content, "protos", ctx.budget, Markdown.presentText)
+            headings: Array()
+        }
+    }
+    article: Html.fragment(
+        Render.breadcrumbs(Array(
+            Array("Documentation", "/docs/live/"),
+            Array(familyLabel(entry.family), "/docs/live/?family=" + entry.family),
+            Array(entry.relative, null))),
+        Html.h1(%{ "class": "doc-path" }, entry.relative),
+        provenance(catalog, entry, state),
+        el("div", if(source.contentKind == "markdown") { "doc-content markdown" } else { "doc-content source" }, rendered.node))
+    docPage(entry.relative + " — Protos",
+        "Canonical Protos source " + entry.path + " at commit " + shortSha(catalog.revision) + ".",
+        "/docs/document/" + entry.path, Catalog.isPublicNavigation(entry), null, article, rendered.headings)
+}
+
+// ---------------------------------------------------------------------------
+// Server-rendered documentation catalog (/docs/live/)
+
+entryList: (entries) => {
+    items: Arrays.map(entries, (entry) => {
+        Html.element("li", %{ "data-doc-entry": entry.family + "/" + entry.relative },
+            Html.a(%{ "href": "/docs/document/" + entry.path },
+                el("span", "doc-entry-family", entry.family), " / ", entry.relative))
+    })
+    Html.element("ul", %{
+        "class": "doc-list"
+        "data-doc-list": ""
+    }, ...items)
+}
+
+catalogIdentity: (catalog, state, count) => {
+    suffix: if(state == "stale") { " · stale" } else { "" }
+    Html.element("p", %{ "data-doc-identity": "" },
+        Text.decimal(count) + " documents · commit " + catalog.revision + " · tree " + catalog.treeSha + suffix)
+}
+
+familyLinks: (current) => {
+    options: Arrays.concat(Array(Array("all", "All families")), Arrays.map(Catalog.families, (item) => { Array(item.name, item.label) }))
+    links: Arrays.map(options, (option) => {
+        href: if(option[0] == "all") { "/docs/live/" } else { "/docs/live/?family=" + option[0] }
+        attributes: if(option[0] == current) {
+            %{
+                "href": href
+                "aria-current": "page"
+            }
+        } else { %{ "href": href } }
+        Html.element("li", Html.a(attributes, option[1]))
+    })
+    Html.element("nav", %{
+        "class": "doc-families"
+        "aria-label": "Documentation families"
+        "data-doc-family": current
+    }, Html.element("ul", ...links))
+}
+
+// family: "all" or a family name; filter: admitted lowercase filter or null.
+catalogPage: (catalog, state, familyName, filter) => {
+    selected: Arrays.filter(catalog.entries, (entry) => {
+        matchesFamily: familyName == "all" || entry.family == familyName
+        matchesFilter: filter == null || Text.contains(Text.lowerAscii(entry.family + "/" + entry.relative), filter)
+        Catalog.isPublicNavigation(entry) && matchesFamily && matchesFilter
+    })
+    article: Html.fragment(
+        Html.h1("Live development documentation"),
+        el("p", "description", "Development documentation follows the HEAD of Protos main. Each view uses one exact commit; cached or stale content is identified. Markdown is rendered by the website service, and Protos code remains inert."),
+        catalogIdentity(catalog, state, selected.size()),
+        familyLinks(familyName),
+        // The filter input is inserted here by site.js.
+        Html.element("div", %{
+            "class": "doc-filter"
+            "data-doc-filter-slot": if(filter == null) { "" } else { filter }
+        }),
+        entryList(selected),
+        el("p", "doc-footer", "Source authority: ", external(repository, "guillermomolina/protos"), "."))
+    // Only the unfiltered catalog is a canonical indexable representation.
+    docPage("Live development docs — Protos", "Exact-revision catalog of canonical Protos documentation.",
+        "/docs/live/", familyName == "all" && filter == null, "/docs/live/", article, Array())
+}
+
+directoryIndex: (catalog, state, title, description, path, directory) => {
+    entries: Arrays.filter(Catalog.entriesUnder(catalog, directory), (entry) => { Catalog.isPublicNavigation(entry) })
+    article: Html.fragment(
+        Render.breadcrumbs(Array(Array("Documentation", "/docs/live/"), Array(title, null))),
+        Html.h1(title),
+        Html.p(description),
+        catalogIdentity(catalog, state, entries.size()),
+        entryList(entries))
+    docPage(title + " — Protos", description, path, true, path, article, Array())
+}
+
+sourceIndex: (catalog, state) => {
+    directoryIndex(catalog, state, "Standard Library source",
+        "Every Standard Library source file admitted from the current main commit.",
+        "/reference/standard-library/source/", "protos/lib")
+}
+
+// ---------------------------------------------------------------------------
+// Published API (D064)
+
+lagNotice: (model, mainRevision) => {
+    lagText: if(mainRevision == null) { "The current main revision is unavailable, so the difference cannot be shown." } else {
+        if(mainRevision == model.revision) { "This publication matches the current main commit." } else {
+            "The current main commit is " + mainRevision + "; this API publication was produced from an earlier revision."
+        }
+    }
+    Render.notice("caution",
+        Html.p(Html.element("strong", "The active D064 publication may lag main. "),
+            "API publication revision: ", Html.element("code", model.revision), ". ", lagText))
+}
+
+interleave: (nodes, separator) => {
+    out: Acc.create()
+    nodes.each((node) => {
+        if(Acc.size(out) > 0) { Acc.append(out, separator) }
+        Acc.append(out, node)
+    })
+    Acc.finish(out)
+}
+
+callableFacts: (callable) => {
+    if(callable == null) { ^Html.p("No callable shape is mechanically recorded for this slot.") }
+    fixed: if(callable.parameters.size() == 0) { Array(Html.element("em", "none")) } else {
+        interleave(Arrays.map(callable.parameters, (name) => { Html.element("code", name) }), ", ")
+    }
+    rest: if(callable.rest == null) { Html.element("em", "none") } else { Html.element("code", callable.rest) }
+    Html.element("ul",
+        Html.element("li", Html.element("strong", "Fixed parameters: "), ...fixed),
+        Html.element("li", Html.element("strong", "Rest parameter: "), rest))
+}
+
+authored: (documentation, label, ctx) => {
+    if(documentation == null) {
+        ^Render.notice("caution", Html.p(Html.element("strong", "Missing authored API documentation. "),
+            label + " is mechanically observable in this exact Standard Library revision, but has no canonical authored API prose. Do not infer support, stability, compatibility, privacy, deprecation, or semantic guarantees from that absence."))
+    }
+    // Each authored block gets a private context so heading records stay
+    // per block; identifiers still come from the shared page generator.
+    blockCtx: Markdown.makeContext(ctx.path, ctx.revision, ctx.catalog)
+    blockCtx.ids = ctx.ids
+    el("div", "markdown", Markdown.render(documentation, blockCtx).node)
+}
+
+sourceLink: (model, source) => {
+    if(source == null) { ^"unrecorded" }
+    range: if(source.endLine > source.startLine) { "-L" + Text.decimal(source.endLine) } else { "" }
+    external(repository + "/blob/" + model.revision + "/" + source.path + "#L" + Text.decimal(source.startLine) + range,
+        Html.element("code", source.path + ":" + Text.decimal(source.startLine)))
+}
+
+apiIndex: (model, state, mainRevision) => {
+    rows: Arrays.map(model.modules, (module) => {
+        documented: Arrays.filter(module.symbols, (symbol) => { symbol.documentation != null }).size()
+        Html.element("tr",
+            Html.element("td", Html.a(%{ "href": module.route }, Html.element("code", module.name))),
+            Html.element("td", Text.decimal(module.symbols.size())),
+            Html.element("td", if(module.documentation == null) { "missing authored docs" } else { "documented" }),
+            Html.element("td", Text.decimal(documented) + "/" + Text.decimal(module.symbols.size())))
+    })
+    article: Html.fragment(
+        Html.h1("Standard-library API"),
+        lagNotice(model, mainRevision),
+        Html.p("This reference is rendered from the independently published D064 model, verified by exact manifest and content digests. The website renders the D064 model; it does not parse Protos source or infer an independent API contract."),
+        Render.notice("caution", Html.p(Html.element("strong", "Observable does not imply stable. "),
+            "An undocumented entry is an explicit coverage fact, not a claim that the entry is private, unsupported, stable, unstable, deprecated, or covered by a compatibility promise.")),
+        el("div", "table-scroll", Html.element("table",
+            Html.element("thead", Html.element("tr", Html.element("th", "Module"), Html.element("th", "Observable slots"), Html.element("th", "Module docs"), Html.element("th", "Documented slots"))),
+            Html.element("tbody", ...rows))),
+        Html.p(a("/reference/standard-library/source/", "Browse the exact implementation source"), " · ", a("/reference/standard-library/", "Standard library overview")))
+    docPage("Standard-library API — Protos", "Exact-revision D064 Standard Library API reference.",
+        "/reference/standard-library/api/", true, "/reference/standard-library/api/", article, Array())
+}
+
+apiModule: (model, state, module, mainRevision, catalog) => {
+    basePath: if(module.source == null) { "protos/lib/README.md" } else { module.source.path }
+    ctx: Markdown.makeContext(basePath, model.revision, catalog)
+    headings: Acc.create()
+    sections: Arrays.map(module.symbols, (symbol) => {
+        id: ctx.ids.assign(symbol.slot)
+        Acc.append(headings, {
+            level: 2
+            id: id
+            text: symbol.slot
+        })
+        Html.element("section", %{ "class": "api-symbol" },
+            Html.element("h2", %{ "id": id }, Html.element("code", symbol.slot)),
+            authored(symbol.documentation, "The slot " + symbol.slot, ctx),
+            Html.element("h3", "Mechanical facts"),
+            callableFacts(symbol.callable),
+            Html.p(Html.element("strong", "Source occurrence: "), sourceLink(model, symbol.source)))
+    })
+    body: if(sections.size() == 0) {
+        Array(Html.p(Html.element("em", "No mechanically observable top-level slots were emitted for this module.")))
+    } else { sections }
+    article: Html.fragment(
+        Render.breadcrumbs(Array(Array("Standard-library API", "/reference/standard-library/api/"), Array(module.name, null))),
+        Html.h1(Html.element("code", module.name)),
+        Html.p(Html.element("strong", "Canonical occurrence: "), sourceLink(model, module.source), " · ",
+            Html.element("strong", "Protos revision: "), Html.element("code", model.revision)),
+        lagNotice(model, mainRevision),
+        authored(module.documentation, "The module " + module.name, ctx),
+        Html.element("h2", %{ "id": "observable-top-level-slots" }, "Observable top-level slots"),
+        ...body)
+    docPage(module.name + " — Protos API", "Exact-revision D064 API reference for " + module.name + ".",
+        module.route, true, null, article, Acc.finish(headings))
+}
+
+// ---------------------------------------------------------------------------
+// News
+
+news: (feed) => {
+    cards: if(feed == null) { Array() } else {
+        Arrays.map(feed.entries, (entry) => {
+            el("article", "news-card", el("p", "news-date", entry.date),
+                Html.element("h2", external(entry.href, entry.title)), Html.p(entry.summary))
+        })
+    }
+    status: if(feed == null) { "Recent announcements are temporarily unavailable here; read them on GitHub Discussions." } else {
+        if(feed.state == "stale") { "Cached snapshot · GitHub may have newer announcements." } else { "Recent announcements from GitHub Discussions." }
+    }
+    article: Html.fragment(
+        Html.h1("News"),
+        Html.p("Official Protos announcements are published in GitHub Discussions, the canonical news archive."),
+        Html.element("p", %{ "role": "status" }, status),
+        el("div", "news-list", ...cards),
+        Html.p(external(announcementsArchive, "Browse all announcements on GitHub →")))
+    docPage("News — Protos", "Recent official Protos announcements from GitHub Discussions.",
+        "/community/news/", true, "/community/news/", article, Array())
+}
+
+// ---------------------------------------------------------------------------
+// Errors (never served with status 200)
+
+errorTexts: %{
+    "400": ["Malformed request", "The request could not be admitted."]
+    "404": ["Page not found", "No page exists at this address."]
+    "410": ["This page has been retired", "This historical page was intentionally retired and has no equivalent."]
+    "503": ["Temporarily unavailable", "This page depends on upstream data that is temporarily unavailable. Please retry shortly."]
+}
+
+error: (status, path) => {
+    texts: errorTexts.atIfAbsent(Text.decimal(status), () => { errorTexts["503"] })
+    article: Html.fragment(Html.h1(texts[0]), Html.p(texts[1]),
+        Html.p(a("/", "Protos home"), " · ", a("/docs/live/", "Documentation catalog")))
+    docPage(texts[0] + " — Protos", texts[1], path, false, null, article, Array())
+}

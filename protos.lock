@@ -1,0 +1,5 @@
+lock-format 1
+resolver-version 1
+resolution-input protos-resolution-input-v1 sha256:da718c931632196b6f2501b8b01135bc1126ab840ce4403dae4889e2d85ab8e7
+
+root workspace "protos-website"

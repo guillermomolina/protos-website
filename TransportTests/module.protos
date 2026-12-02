@@ -1,0 +1,103 @@
+// Real transport contract entry (export `TransportTests`), test-only
+//
+// Exercises the actual Standard Library UrlClient and Timing contracts
+// against the loopback fixture server (tests/support/fixture_server.py on
+// 127.0.0.1:18181). This entry never uses the website's production upstream
+// identities and the website cannot be configured to contact this server.
+//
+//     python3 tests/support/fixture_server.py --port 18181 &
+//     protos run --allow-network --allow-resolver --allow-timing TransportTests
+//
+// Grants: network, resolver, timing only (no filesystem, clock or execution).
+
+UrlClient: import("std:http/url_client").UrlClient
+Text: import("../Site/Text.protos")
+
+writer: TextWriter(process.stdout(), process.stdoutEncoding())
+output: (message) => {
+    writer.writeLine(message).value()
+}
+
+base: "http://127.0.0.1:18181"
+failures: 0
+
+request: (path) => {
+    UrlClient.requestOne(
+        base + path,
+        {
+            method: "GET"
+            headers: Array(Array("Accept-Encoding", Encoding.Latin1.encode("identity")))
+            body: null
+        },
+        {
+            maxStatusLineBytes: 8192
+            maxHeaderBytes: 32768
+            maxHeaderFields: 100
+            maxResponseBodyBytes: 65536
+        },
+        network: network,
+        resolver: resolver,
+        trust: null
+    )
+}
+
+// Tagged observation outcome, as in Site/Upstreams.protos.
+observe: (future, nanoseconds) => {
+    deadline: timing.monotonicNanoseconds() + nanoseconds
+    Error.handle(() => {
+        DeadlineExceeded.handle(() => {
+            response: timing.observeUntil(future, deadline).value()
+            {
+                kind: "response"
+                response: response
+            }
+        }, (error) => {
+            {
+                kind: "deadline"
+            }
+        })
+    }, (error) => {
+        {
+            kind: "failed"
+        }
+    })
+}
+
+// Terminal outcome of the original Future after cancellation.
+terminal: (future) => {
+    Error.handle(() => {
+        future.value()
+        "value"
+    }, (error) => { "error" })
+}
+
+report: (label, passed) => {
+    if(passed) { output("PASS transport: " + label) } else {
+        failures = failures + 1
+        output("FAIL transport: " + label)
+    }
+}
+
+ok: observe(request("/ok"), 5000000000)
+report("successful response", ok.kind == "response" && ok.response.status == 200)
+
+delayed: request("/delay/3")
+expired: observe(delayed, 1000000000)
+report("deadline observation signals DeadlineExceeded", expired.kind == "deadline")
+delayed.cancel()
+started: timing.monotonicNanoseconds()
+outcome: terminal(delayed)
+elapsed: timing.monotonicNanoseconds() - started
+output("INFO cancelled exchange terminal outcome=" + outcome + " cleanupMilliseconds=" + Text.decimal(elapsed.div(1000000)))
+report("cancelled Future reaches a terminal outcome", outcome == "value" || outcome == "error")
+
+closed: observe(request("/close"), 5000000000)
+report("connection closure is a failure, not a deadline", closed.kind == "failed")
+
+late: request("/delay/1")
+lateExpired: observe(late, 200000000)
+lateOutcome: terminal(late)
+report("late response after an expired observation settles", lateExpired.kind == "deadline" && lateOutcome == "value")
+
+output("WEBSITE_TRANSPORT_TESTS failures=" + Text.decimal(failures))
+if(failures > 0) { Error { message: "transport contract tests failed" }.signal() }

@@ -1,0 +1,545 @@
+// Worker-local route dispatch
+//
+// Fixed routes are compiled with the Standard Library Router; the canonical
+// document prefix, directory indexes, the published API prefix and the
+// historical registry are dispatched separately after strict target
+// admission. Request data never selects an upstream URL, repository, branch,
+// tag or filesystem path.
+//
+// Status semantics: 200 available, 304 not modified, 308 verified permanent
+// equivalent, 400 malformed, 404 nonexistent admitted resource, 405
+// unsupported method, 410 retired, 503 upstream-dependent and undeterminable.
+//
+// Rendering discipline: every RootActor request needed for a representation
+// happens first; the final page-cache lookup, rendering and cache publication
+// then run without suspension, so overlapping requests in one Worker cannot
+// interleave inside that segment.
+
+Router: import("std:http/router").Router
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Http: import("./Http.protos")
+Text: import("./Text.protos")
+Cache: import("./Cache.protos")
+Catalog: import("./Catalog.protos")
+Documents: import("./Documents.protos")
+Releases: import("./Releases.protos")
+Announcements: import("./Announcements.protos")
+ProjectStatus: import("./ProjectStatus.protos")
+D064: import("./D064.protos")
+Render: import("./Render.protos")
+Pages: import("./Pages.protos")
+Sitemap: import("./Sitemap.protos")
+LegacyRoutes: import("./LegacyRoutes.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+families: ["spec", "guide", "tutorials", "examples", "library"]
+
+editorialRoutes: %{
+    "/learn/": "learn"
+    "/learn/getting-started/": "learn/getting-started"
+    "/learn/guide/": "learn/guide"
+    "/learn/tutorials/": "learn/tutorials"
+    "/learn/examples/": "learn/examples"
+    "/reference/": "reference"
+    "/reference/language/": "reference/language"
+    "/reference/standard-library/": "reference/standard-library"
+    "/design/": "design"
+    "/community/": "community"
+    "/reference/language/changelog/protos-spec-changelog-01041-01099/": "changelog/0.1.041-0.1.099"
+    "/reference/language/changelog/protos-spec-changelog-01100-01199/": "changelog/0.1.100-0.1.199"
+    "/reference/language/changelog/protos-spec-changelog-01200-01299/": "changelog/0.1.200-0.1.299"
+    "/reference/language/changelog/protos-spec-changelog-01300-01399/": "changelog/0.1.300-0.1.399"
+}
+
+// Canonical fixed, indexable routes for the sitemap.
+fixedPublicPaths: [
+    "/",
+    "/learn/",
+    "/learn/getting-started/",
+    "/learn/guide/",
+    "/learn/tutorials/",
+    "/learn/examples/",
+    "/reference/",
+    "/reference/language/",
+    "/reference/standard-library/",
+    "/reference/standard-library/api/",
+    "/reference/standard-library/source/",
+    "/design/",
+    "/community/",
+    "/community/news/",
+    "/docs/live/",
+    "/reference/language/changelog/protos-spec-changelog-01041-01099/",
+    "/reference/language/changelog/protos-spec-changelog-01100-01199/",
+    "/reference/language/changelog/protos-spec-changelog-01200-01299/",
+    "/reference/language/changelog/protos-spec-changelog-01300-01399/"
+]
+
+// Fixed routes handled by the Router (sitemap routes are not pages).
+routedPaths: Arrays.concat(fixedPublicPaths, Array("/robots.txt", "/sitemap-index.xml", "/sitemap-0.xml"))
+
+apiPaths: [
+    "/api/live/release",
+    "/api/live/news",
+    "/api/live/issues",
+    "/api/live/actions",
+    "/api/live/docs/d064",
+    "/api/live/docs/document",
+    "/api/live/docs/catalog",
+    "/api/live/docs/development"
+]
+
+retryAfter: Http.retryAfter(60)
+
+// ---------------------------------------------------------------------------
+// Worker state. `data` is the RootActor reference from Host initialization.
+
+makeWorker: (data) => {
+    {
+        data: data
+        site: null
+        catalog: null
+        snapshot: null
+        catalogState: null
+        d064Digest: null
+        d064Model: null
+        pages: Cache.makeCache("pages", Config.caches.workerHtmlBytes, Config.caches.workerHtmlEntries)
+        assets: Map()
+
+        call: (operation, ...arguments) => { this.data.request(operation, ...arguments).value() }
+
+        siteData: () => {
+            if(this.site == null) { this.site = this.call("site") }
+            this.site
+        }
+
+        // Captures the current catalog generation (fresh or admissible stale).
+        refreshCatalog: () => {
+            known: if(this.catalog == null) { null } else { this.catalog.revision }
+            reply: this.call("catalog", known)
+            if(reply.status != "ok") { ^false }
+            if(!reply.unchanged) { this.catalog = reply.catalog }
+            this.snapshot = reply.snapshot
+            this.catalogState = reply.state
+            true
+        }
+
+        refreshD064: () => {
+            reply: this.call("publishedApi", this.d064Digest, false)
+            if(reply.status != "ok") { ^null }
+            if(!reply.unchanged) {
+                this.d064Model = reply.model
+                this.d064Digest = reply.lock.d064ManifestDigest
+            }
+            reply
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTML responses (no suspension inside these functions except siteData's
+// first call, which happens before rendering)
+
+htmlBytes: (request, status, bytes) => {
+    if(status != 200) {
+        extra: if(status == 503) { Array(retryAfter) } else { Array() }
+        ^Http.htmlBytes(status, bytes, Http.cacheControl["unavailable"], extra)
+    }
+    tag: Http.etag(Text.sha256Hex(bytes))
+    if(Http.notModified(request, tag)) { ^Http.notModifiedResponse(tag, Http.cacheControl["page"]) }
+    Http.htmlBytes(200, bytes, Http.cacheControl["page"], Array(Array("ETag", Http.latin1(tag))))
+}
+
+htmlPage: (worker, request, status, model) => {
+    site: worker.siteData()
+    if(site == null) { ^Http.plainError(503, "Service starting") }
+    rendered: Render.page(site.shell, model)
+    if(!rendered.ok) { ^Http.plainError(503, "Representation exceeds the page limit") }
+    htmlBytes(request, status, rendered.bytes)
+}
+
+errorPage: (worker, request, status, path) => { htmlPage(worker, request, status, Pages.error(status, path)) }
+
+// ---------------------------------------------------------------------------
+// JSON APIs (GET only, as before)
+
+apiResponse: (status, bytes, cacheLabel, contentState) => {
+    extra: Acc.create()
+    if(cacheLabel != null) { Acc.append(extra, Array("X-Protos-Cache", Http.latin1(cacheLabel))) }
+    if(contentState != null) { Acc.append(extra, Array("X-Protos-Content-State", Http.latin1(contentState))) }
+    if(status == 503) { Acc.append(extra, retryAfter) }
+    Http.json(status, bytes, Acc.finish(extra))
+}
+
+apiNotAllowed: () => {
+    Http.response(405, Http.contentTypes["json"], "no-store",
+        Encoding.UTF8.encode("{\"schemaVersion\":1,\"state\":\"unavailable\"}"), Array(Array("Allow", Http.latin1("GET"))))
+}
+
+releaseApi: (worker) => {
+    reply: worker.call("release")
+    if(reply.status != "ok") { ^apiResponse(503, Releases.envelope("unavailable", null), null, "unavailable") }
+    apiResponse(200, Releases.envelope(reply.state, reply.data), reply.label, reply.state)
+}
+
+newsApi: (worker) => {
+    reply: worker.call("announcements")
+    if(reply.status != "ok") { ^apiResponse(503, Announcements.envelope("unavailable", Array()), null, "unavailable") }
+    apiResponse(200, Announcements.envelope(reply.state, reply.data), reply.label, reply.state)
+}
+
+statusApi: (worker, kind) => {
+    reply: worker.call(kind)
+    if(reply.status != "ok") { ^apiResponse(503, ProjectStatus.envelope(kind, "unavailable", Array()), null, null) }
+    apiResponse(200, ProjectStatus.envelope(kind, reply.state, reply.data), reply.label, null)
+}
+
+developmentApi: (worker) => {
+    reply: worker.call("development")
+    if(reply.status != "ok") { ^apiResponse(503, Catalog.developmentEnvelope("unavailable", null), null, null) }
+    apiResponse(200, Catalog.developmentEnvelope(reply.state, reply.snapshot), reply.label, null)
+}
+
+catalogApi: (worker) => {
+    if(!worker.refreshCatalog()) { ^apiResponse(503, Catalog.catalogEnvelope("unavailable", null, null), null, null) }
+    apiResponse(200, Catalog.catalogEnvelope(worker.catalogState, worker.snapshot, worker.catalog), null, null)
+}
+
+// Captured-generation document load with at most one generation retry. The
+// Worker's catalog is refreshed before the retry so a newer catalog is never
+// combined with an older document.
+loadDocument: (worker, path) => {
+    unavailableReply: {
+        status: "unavailable"
+    }
+    if(worker.catalog == null && !worker.refreshCatalog()) { ^unavailableReply }
+    reply: worker.call("document", worker.catalog.revision, path)
+    if(reply.status == "generation-changed") {
+        if(!worker.refreshCatalog()) { ^unavailableReply }
+        reply = worker.call("document", worker.catalog.revision, path)
+    }
+    reply
+}
+
+documentApi: (worker, admitted) => {
+    names: Http.queryNames(admitted)
+    familyName: Http.queryValue(admitted, "family")
+    relative: Http.queryValue(admitted, "path")
+    empty: Documents.documentEnvelope("unavailable", null, null)
+    if(names.size() != 2 || familyName == null || relative == null || !Arrays.contains(families, familyName)) {
+        ^apiResponse(400, empty, null, null)
+    }
+    path: Catalog.canonicalPath(familyName, relative)
+    if(path == null) { ^apiResponse(404, empty, null, null) }
+    loaded: loadDocument(worker, path)
+    if(loaded.status == "not-found") { ^apiResponse(404, empty, null, null) }
+    if(loaded.status != "ok") { ^apiResponse(503, empty, null, null) }
+    state: if(loaded.state == "stale" || worker.catalogState == "stale") { "stale" } else { "fresh" }
+    apiResponse(200, Documents.documentEnvelope(state, worker.snapshot, loaded.document), loaded.label, null)
+}
+
+d064Api: (worker, admitted) => {
+    if(admitted.hasQuery) { ^apiResponse(400, D064.envelope("unavailable", null, null), null, null) }
+    reply: worker.call("publishedApi", worker.d064Digest, true)
+    if(reply.status != "ok") { ^apiResponse(503, D064.envelope("unavailable", null, null), null, null) }
+    apiResponse(200, reply.envelope, "INDEX=" + reply.label + ";DOCUMENT=" + reply.label, null)
+}
+
+// ---------------------------------------------------------------------------
+// Canonical documents
+
+documentPage: (worker, request, path) => {
+    if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, "/docs/document/" + path) }
+    loaded: loadDocument(worker, path)
+    if(loaded.status == "not-found") { ^errorPage(worker, request, 404, "/docs/document/" + path) }
+    if(loaded.status != "ok") { ^errorPage(worker, request, 503, "/docs/document/" + path) }
+    site: worker.siteData()
+    if(site == null) { ^Http.plainError(503, "Service starting") }
+    // --- No suspension from here to publication. ---
+    catalog: worker.catalog
+    document: loaded.document
+    if(document.revision != catalog.revision) { ^errorPage(worker, request, 503, "/docs/document/" + path) }
+    key: "page:" + catalog.revision + ":" + path + ":" + document.blobSha + ":" + worker.catalogState
+    cached: worker.pages.lookup(key, 0)
+    if(cached.state != "missing") { ^htmlBytes(request, 200, cached.entry.payload) }
+    rendered: Render.page(site.shell, Pages.document(catalog, worker.catalogState, document))
+    if(!rendered.ok) { ^errorPage(worker, request, 503, "/docs/document/" + path) }
+    // Immutable identity: LRU-bounded, never time-expired within the Worker.
+    worker.pages.insert(key, null, catalog.revision, rendered.bytes, rendered.bytes.size(), 0,
+        9223372036854775807, 9223372036854775807)
+    htmlBytes(request, 200, rendered.bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Historical and variable-depth routes
+
+directoryPage: (worker, request, path, directory) => {
+    if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, path) }
+    if(Catalog.entriesUnder(worker.catalog, directory).size() == 0) { ^errorPage(worker, request, 404, path) }
+    title: if(Text.startsWith(directory, "protos/tutorials/")) {
+        "Tutorial: " + Text.slice(directory, 17, directory.size())
+    } else {
+        "Standard Library source: " + Text.slice(directory, 11, directory.size())
+    }
+    description: "Admitted sources under " + directory + " at the captured commit, in deterministic path order."
+    htmlPage(worker, request, 200, Pages.directoryIndex(worker.catalog, worker.catalogState, title, description, path, directory))
+}
+
+apiModulePage: (worker, request, path, identity) => {
+    reply: worker.refreshD064()
+    if(reply == null) { ^errorPage(worker, request, 503, path) }
+    worker.refreshCatalog()
+    module: D064.moduleNamed(worker.d064Model, identity)
+    if(module == null) { ^errorPage(worker, request, 404, path) }
+    mainRevision: if(worker.snapshot == null) { null } else { worker.snapshot.revision }
+    catalog: if(worker.catalog == null) {
+        {
+            entries: Array()
+        }
+    } else { worker.catalog }
+    htmlPage(worker, request, 200, Pages.apiModule(worker.d064Model, reply.state, module, mainRevision, catalog))
+}
+
+historical: (worker, request, path) => {
+    record: LegacyRoutes.lookup(path)
+    if(record == null) { ^null }
+    disposition: record[0]
+    target: record[1]
+    if(disposition == "retired") { ^errorPage(worker, request, 410, path) }
+    if(disposition == "canonical-document") {
+        if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, path) }
+        if(Catalog.entryFor(worker.catalog, target) == null) { ^errorPage(worker, request, 404, path) }
+        ^Http.redirect(308, "/docs/document/" + target)
+    }
+    if(disposition == "family-index" || disposition == "tutorial-index") { ^directoryPage(worker, request, path, target) }
+    if(disposition == "published-api-module") { ^apiModulePage(worker, request, path, target) }
+    null
+}
+
+apiPrefix: "/reference/standard-library/api/"
+sourcePrefix: "/reference/standard-library/source/"
+
+variable: (worker, request, admitted) => {
+    path: admitted.path
+    segments: admitted.segments
+    if(segments.size() > 2 && segments[0] == "docs" && segments[1] == "document" && !admitted.trailingSlash) {
+        repositoryPath: Text.join(Arrays.slice(segments, 2, segments.size()), "/")
+        if(Catalog.classify(repositoryPath) == null) { ^errorPage(worker, request, 404, path) }
+        ^documentPage(worker, request, repositoryPath)
+    }
+    legacy: historical(worker, request, path)
+    if(legacy != null) { ^legacy }
+    if(Text.startsWith(path, apiPrefix) && admitted.trailingSlash && path.size() > apiPrefix.size()) {
+        reply: worker.refreshD064()
+        if(reply == null) { ^errorPage(worker, request, 503, path) }
+        found: null
+        worker.d064Model.modules.each((module) => { if(module.route == path) { found = module } })
+        if(found == null) { ^errorPage(worker, request, 404, path) }
+        ^apiModulePage(worker, request, path, found.name)
+    }
+    if(Text.startsWith(path, sourcePrefix) && admitted.trailingSlash && path.size() > sourcePrefix.size()) {
+        ^directoryPage(worker, request, path, "protos/lib/" + Text.slice(path, sourcePrefix.size(), path.size() - 1))
+    }
+    if(segments.size() == 3 && segments[0] == "learn" && segments[1] == "tutorials" && admitted.trailingSlash) {
+        ^directoryPage(worker, request, path, "protos/tutorials/" + segments[2])
+    }
+    null
+}
+
+// ---------------------------------------------------------------------------
+// Fixed pages
+
+optionalFeed: (reply) => {
+    if(reply.status != "ok") { ^null }
+    {
+        state: reply.state
+        entries: reply.data
+    }
+}
+
+homePage: (worker, request) => {
+    releaseReply: worker.call("release")
+    live: {
+        release: if(releaseReply.status == "ok") { releaseReply.data } else { null }
+        news: optionalFeed(worker.call("announcements"))
+        issues: optionalFeed(worker.call("issues"))
+        actions: optionalFeed(worker.call("actions"))
+    }
+    htmlPage(worker, request, 200, Pages.home(live))
+}
+
+editorialPage: (worker, request, path) => {
+    site: worker.siteData()
+    if(site == null) { ^errorPage(worker, request, 503, path) }
+    worker.refreshCatalog()
+    catalog: if(worker.catalog == null) {
+        {
+            entries: Array()
+        }
+    } else { worker.catalog }
+    revision: if(worker.catalog == null) { "main" } else { worker.catalog.revision }
+    htmlPage(worker, request, 200, Pages.editorial(site.content[editorialRoutes[path]], path, catalog, revision))
+}
+
+filterAllowed: (value) => {
+    if(value == null || value.size() < 1 || value.size() > 64) { ^false }
+    valid: true
+    Encoding.UTF8.encode(value).each((b) => {
+        if(!((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45)) { valid = false }
+    })
+    valid
+}
+
+// /docs/live/: preserved family/filter selections; legacy family/path
+// selections redirect permanently to the canonical document.
+catalogPage: (worker, request, admitted) => {
+    names: Http.queryNames(admitted)
+    familyName: Http.queryValue(admitted, "family")
+    if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, "/docs/live/") }
+    if(names.size() == 0) { ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, "all", null)) }
+    familyValid: familyName != null && (familyName == "all" || Arrays.contains(families, familyName))
+    if(names.size() == 2 && Arrays.contains(names, "family") && Arrays.contains(names, "path")) {
+        path: Http.queryValue(admitted, "path")
+        if(!Arrays.contains(families, familyName)) { ^errorPage(worker, request, 400, "/docs/live/") }
+        location: Catalog.classify(path)
+        if(location == null || location.family != familyName) { ^errorPage(worker, request, 400, "/docs/live/") }
+        if(Catalog.entryFor(worker.catalog, path) == null) { ^errorPage(worker, request, 404, "/docs/live/") }
+        ^Http.redirect(308, "/docs/document/" + path)
+    }
+    if(names.size() == 1 && familyValid) {
+        ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, familyName, null))
+    }
+    if(names.size() == 2 && familyValid && Arrays.contains(names, "filter")) {
+        filter: Http.queryValue(admitted, "filter")
+        if(!filterAllowed(filter)) { ^errorPage(worker, request, 400, "/docs/live/") }
+        ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, familyName, filter))
+    }
+    errorPage(worker, request, 400, "/docs/live/")
+}
+
+textResponse: (request, contentType, text) => {
+    bytes: Encoding.UTF8.encode(text)
+    tag: Http.etag(Text.sha256Hex(bytes))
+    if(Http.notModified(request, tag)) { ^Http.notModifiedResponse(tag, Http.cacheControl["page"]) }
+    Http.response(200, contentType, Http.cacheControl["page"], bytes, Array(Array("ETag", Http.latin1(tag))))
+}
+
+sitemapPage: (worker, request) => {
+    if(!worker.refreshCatalog()) {
+        ^Http.response(503, Http.contentTypes["text"], "no-store", Encoding.UTF8.encode("Sitemap temporarily unavailable\n"), Array(retryAfter))
+    }
+    textResponse(request, Http.contentTypes["xml"], Sitemap.urls(fixedPublicPaths, worker.catalog))
+}
+
+apiIndexPage: (worker, request) => {
+    reply: worker.refreshD064()
+    if(reply == null) { ^errorPage(worker, request, 503, apiPrefix) }
+    worker.refreshCatalog()
+    mainRevision: if(worker.snapshot == null) { null } else { worker.snapshot.revision }
+    htmlPage(worker, request, 200, Pages.apiIndex(worker.d064Model, reply.state, mainRevision))
+}
+
+sourceIndexPage: (worker, request) => {
+    if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, sourcePrefix) }
+    htmlPage(worker, request, 200, Pages.sourceIndex(worker.catalog, worker.catalogState))
+}
+
+newsPage: (worker, request) => {
+    htmlPage(worker, request, 200, Pages.news(optionalFeed(worker.call("announcements"))))
+}
+
+assetResponse: (worker, request, path) => {
+    if(!worker.assets.containsKey(path)) {
+        asset: worker.call("asset", path)
+        if(asset == null) { ^null }
+        worker.assets[path] = asset
+    }
+    asset: worker.assets[path]
+    if(Http.notModified(request, asset.etag)) { ^Http.notModifiedResponse(asset.etag, Http.cacheControl["asset"]) }
+    Http.response(200, asset.contentType, Http.cacheControl["asset"], asset.bytes, Array(Array("ETag", Http.latin1(asset.etag))))
+}
+
+// Fixed routes through the Standard Library Router (GET and HEAD).
+fixedRouter: (worker) => {
+    specs: Acc.create()
+    route: (path, handle) => {
+        Acc.append(specs, {
+            method: "GET"
+            path: path
+            handle: handle
+        })
+        Acc.append(specs, {
+            method: "HEAD"
+            path: path
+            handle: handle
+        })
+        null
+    }
+    route("/", (request, matched) => { homePage(worker, request) })
+    editorialRoutes.each((path, key) => {
+        route(path, (request, matched) => { editorialPage(worker, request, path) })
+    })
+    route("/docs/live/", (request, matched) => { catalogPage(worker, request, Http.admitTarget(request.target)) })
+    route("/community/news/", (request, matched) => { newsPage(worker, request) })
+    route(apiPrefix, (request, matched) => { apiIndexPage(worker, request) })
+    route(sourcePrefix, (request, matched) => { sourceIndexPage(worker, request) })
+    route("/robots.txt", (request, matched) => { textResponse(request, Http.contentTypes["text"], Sitemap.robots()) })
+    route("/sitemap-index.xml", (request, matched) => { textResponse(request, Http.contentTypes["xml"], Sitemap.index()) })
+    route("/sitemap-0.xml", (request, matched) => { sitemapPage(worker, request) })
+    Router.compile(Acc.finish(specs))
+}
+
+apiDispatch: (worker, request, admitted) => {
+    path: admitted.path
+    if(request.method != "GET") { ^apiNotAllowed() }
+    if(path != "/api/live/docs/document" && path != "/api/live/docs/d064" && admitted.hasQuery) {
+        ^Http.plainError(400, "Unexpected query")
+    }
+    if(path == "/api/live/release") { ^releaseApi(worker) }
+    if(path == "/api/live/news") { ^newsApi(worker) }
+    if(path == "/api/live/issues") { ^statusApi(worker, "issues") }
+    if(path == "/api/live/actions") { ^statusApi(worker, "actions") }
+    if(path == "/api/live/docs/development") { ^developmentApi(worker) }
+    if(path == "/api/live/docs/catalog") { ^catalogApi(worker) }
+    if(path == "/api/live/docs/document") { ^documentApi(worker, admitted) }
+    d064Api(worker, admitted)
+}
+
+healthResponse: (worker) => {
+    health: worker.call("health")
+    code: if(health.ready) { 200 } else { 503 }
+    text: if(health.ready) { "ready\n" } else { "starting\n" }
+    Http.response(code, Http.contentTypes["text"], "no-store", Encoding.UTF8.encode(text), Array())
+}
+
+dispatch: (worker, router, request) => {
+    admitted: Http.admitTarget(request.target)
+    if(!admitted.ok) { ^Http.plainError(400, "Malformed request target") }
+    path: admitted.path
+    if(Arrays.contains(apiPaths, path)) { ^apiDispatch(worker, request, admitted) }
+    if(!Http.isRead(request)) { ^Http.methodNotAllowed("GET, HEAD", "Method not allowed") }
+    if(path == "/healthz") { ^healthResponse(worker) }
+    asset: assetResponse(worker, request, path)
+    if(asset != null) {
+        if(admitted.hasQuery) { ^Http.plainError(400, "Unexpected query") }
+        ^asset
+    }
+    if(Arrays.contains(routedPaths, path)) {
+        if(admitted.hasQuery && path != "/docs/live/") { ^errorPage(worker, request, 400, path) }
+        ^router(request)
+    }
+    if(!admitted.trailingSlash && !admitted.hasQuery && Arrays.contains(fixedPublicPaths, path + "/")) {
+        ^Http.redirect(308, path + "/")
+    }
+    if(admitted.hasQuery) { ^errorPage(worker, request, 400, path) }
+    handled: variable(worker, request, admitted)
+    if(handled != null) { ^handled }
+    errorPage(worker, request, 404, path)
+}
+
+makeDispatcher: (worker) => {
+    router: fixedRouter(worker)
+    (request) => {
+        dispatch(worker, router, request)
+    }
+}

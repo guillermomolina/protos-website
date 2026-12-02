@@ -1,0 +1,343 @@
+// Semantic Markdown to structured HTML projection
+//
+// Parsing is done exclusively by `std:markdown` (CommonMark 0.31.2 + GFM
+// extensions). Every node kind is projected into `std:html` nodes; raw HTML
+// stays inert text; images become alternative text; links pass the
+// destination policy below. No permissive HTML mode exists.
+
+Markdown: import("std:markdown")
+Html: import("std:html")
+URI: import("std:uri")
+Arrays: import("std:collections/array")
+Http: import("./Http.protos")
+Text: import("./Text.protos")
+Catalog: import("./Catalog.protos")
+Highlighting: import("./Highlighting.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+github: "https://github.com/guillermomolina/protos"
+// Private resolution base; never emitted.
+repositoryBase: "https://repository.invalid/"
+
+// ---------------------------------------------------------------------------
+// Presentation of source text
+
+nul: Text.decodeExact(Text.bytesFromArray(Array(0)))
+visibleNul: Text.decodeExact(Text.bytesFromArray(Array(226, 144, 128)))
+
+// NUL is shown as U+2400 SYMBOL FOR NULL; the admitted source keeps it.
+presentText: (text) => {
+    if(Text.contains(text, nul)) { Text.replaceAll(text, nul, visibleNul) } else { text }
+}
+
+// ---------------------------------------------------------------------------
+// Heading identities
+//
+// Deterministic slugs: ASCII letters lowercased, ASCII digits, '_' and '-'
+// kept, spaces become '-', other ASCII punctuation dropped, non-ASCII
+// scalars preserved unchanged. Collisions receive -1, -2, ... in order.
+// This follows the GitHub style but exact parity for every Unicode and
+// punctuation case is not established.
+
+slug: (text) => {
+    out: Text.builder()
+    text.each((scalar) => {
+        octet: Text.leadOctet(scalar)
+        if(octet >= 128) { Text.appendText(out, scalar) } else {
+            if(octet >= 65 && octet <= 90) { Text.appendText(out, Text.lowerAscii(scalar)) }
+            if((octet >= 97 && octet <= 122) || (octet >= 48 && octet <= 57) || octet == 95 || octet == 45) { Text.appendText(out, scalar) }
+            if(octet == 32) { Text.appendText(out, "-") }
+        }
+    })
+    Text.build(out)
+}
+
+makeIds: () => {
+    {
+        used: Map()
+        assign: (text) => {
+            base: slug(text)
+            if(base.size() == 0) { base = "section" }
+            candidate: base
+            if(this.used.containsKey(candidate)) {
+                counter: this.used[base]
+                candidate = base + "-" + Text.decimal(counter)
+                while(this.used.containsKey(candidate)) {
+                    counter = counter + 1
+                    candidate = base + "-" + Text.decimal(counter)
+                }
+                this.used[base] = counter + 1
+            } else {
+                this.used[base] = 1
+            }
+            if(!this.used.containsKey(candidate)) { this.used[candidate] = 1 }
+            candidate
+        }
+    }
+}
+
+collectPlain: (node, parts) => {
+    kind: node.kind
+    if(kind == "text" || kind == "codeSpan" || kind == "htmlInline") {
+        Acc.append(parts, node.value)
+    } else {
+        if(kind == "softBreak" || kind == "hardBreak") { Acc.append(parts, " ") } else {
+            if(node.children != null) { node.children.each((child) => { collectPlain(child, parts) }) }
+        }
+    }
+    null
+}
+
+plainText: (node) => {
+    parts: Acc.create()
+    collectPlain(node, parts)
+    Text.join(Acc.finish(parts), "")
+}
+
+// ---------------------------------------------------------------------------
+// Link destinations. Answers an admitted href or null (inert children).
+
+safeAscii: (text) => {
+    text.size() <= 2048 && Http.isPrintableAsciiWithout(text, Array(92, 34, 39, 60, 62, 96, 123, 125, 124, 94))
+}
+
+validFragment: (fragment) => {
+    fragment.size() <= 256 && Http.isPrintableAsciiWithout(fragment, Array(92, 34, 39, 60, 62, 35, 37, 63, 96))
+}
+
+// Scheme present when a ':' occurs before any '/', '?' or '#'.
+hasScheme: (raw) => {
+    colon: Text.indexOf(raw, ":", 0)
+    if(colon < 0) { ^false }
+    boundary: raw.size()
+    Array("/", "?", "#").each((mark) => {
+        at: Text.indexOf(raw, mark, 0)
+        if(at >= 0 && at < boundary) { boundary = at }
+    })
+    colon < boundary
+}
+
+// True when a relative path climbs above the repository root.
+escapesRoot: (basePath, relativePath) => {
+    depth: Text.split(basePath, "/").size() - 1
+    if(Text.startsWith(relativePath, "/")) { depth = 0 }
+    escaped: false
+    Text.split(relativePath, "/").each((segment) => {
+        if(segment == "..") {
+            depth = depth - 1
+            if(depth < 0) { escaped = true }
+        } else {
+            if(segment != "." && segment.size() > 0) { depth = depth + 1 }
+        }
+    })
+    escaped
+}
+
+destination: (raw, ctx) => {
+    if(raw == null || raw.size() == 0 || !safeAscii(raw)) { ^null }
+    if(ctx.site && Text.startsWith(raw, "/") && !Text.startsWith(raw, "//")) { ^raw }
+    if(Text.startsWith(raw, "#")) {
+        if(raw.size() < 2 || !validFragment(Text.slice(raw, 1, raw.size()))) { ^null }
+        ^raw
+    }
+    parsed: Error.handle(() => { URI.parse(raw) }, (error) => { null })
+    if(parsed == null) { ^null }
+    if(hasScheme(raw)) {
+        lower: Text.lowerAscii(raw)
+        if(!Text.startsWith(lower, "https://") && !Text.startsWith(lower, "http://")) { ^null }
+        authorityStart: Text.indexOf(raw, "//", 0) + 2
+        authorityEnd: Text.indexOf(raw, "/", authorityStart)
+        authority: Text.slice(raw, authorityStart, if(authorityEnd < 0) { raw.size() } else { authorityEnd })
+        if(authority.size() == 0 || Text.contains(authority, "@")) { ^null }
+        ^raw
+    }
+    // Relative references: no query, no percent-encoding ambiguity, no
+    // escape above the repository root.
+    if(Text.contains(raw, "?") || Text.contains(raw, "%")) { ^null }
+    hashAt: Text.indexOf(raw, "#", 0)
+    pathPart: if(hashAt < 0) { raw } else { Text.slice(raw, 0, hashAt) }
+    fragment: if(hashAt < 0) { "" } else { Text.slice(raw, hashAt, raw.size()) }
+    if(fragment.size() > 0 && (fragment.size() < 2 || !validFragment(Text.slice(fragment, 1, fragment.size())))) { ^null }
+    if(pathPart.size() == 0 || escapesRoot(ctx.path, pathPart)) { ^null }
+    resolved: Error.handle(() => {
+        URI.format(URI.resolve(URI.parse(repositoryBase + ctx.path), URI.parse(pathPart)))
+    }, (error) => { null })
+    if(resolved == null || !Text.startsWith(resolved, repositoryBase)) { ^null }
+    target: Text.slice(resolved, repositoryBase.size(), resolved.size())
+    if(target.size() == 0) { ^null }
+    valid: true
+    Text.split(target, "/").each((segment) => { if(!Http.isSegment(segment)) { valid = false } })
+    if(!valid) { ^null }
+    if(Catalog.entryFor(ctx.catalog, target) != null) { ^"/docs/document/" + target + fragment }
+    github + "/blob/" + ctx.revision + "/" + target + fragment
+}
+
+// ---------------------------------------------------------------------------
+// Projection
+
+makeContext: (path, revision, catalog) => {
+    {
+        path: path
+        revision: revision
+        catalog: catalog
+        ids: makeIds()
+        headings: Acc.create()
+        budget: Highlighting.makeBudget()
+        // Website-owned editorial content may link site-absolute routes.
+        site: false
+    }
+}
+
+alignment: (alignments, column) => {
+    if(alignments == null || column >= alignments.size()) { ^null }
+    value: alignments[column]
+    if(value == "left" || value == "center" || value == "right") { value } else { null }
+}
+
+projectChildren: (node, ctx, tight) => {
+    if(node.children == null) { ^Array() }
+    Arrays.map(node.children, (child) => { project(child, ctx, tight) })
+}
+
+projectRow: (row, ctx, alignments, header) => {
+    cells: Acc.create()
+    column: 0
+    row.children.each((cell) => {
+        align: alignment(alignments, column)
+        attributes: if(align == null) { Map() } else { %{ "align": align } }
+        tag: if(header) { "th" } else { "td" }
+        Acc.append(cells, Html.element(tag, attributes, ...projectChildren(cell, ctx, false)))
+        column = column + 1
+    })
+    Html.element("tr", ...Acc.finish(cells))
+}
+
+projectTable: (node, ctx) => {
+    head: Acc.create()
+    body: Acc.create()
+    index: 0
+    node.children.each((row) => {
+        if(index == 0) { Acc.append(head, projectRow(row, ctx, node.alignments, true)) } else { Acc.append(body, projectRow(row, ctx, node.alignments, false)) }
+        index = index + 1
+    })
+    rows: Acc.finish(body)
+    table: if(rows.size() > 0) {
+        Html.element("table", Html.element("thead", ...Acc.finish(head)), Html.element("tbody", ...rows))
+    } else {
+        Html.element("table", Html.element("thead", ...Acc.finish(head)))
+    }
+    Html.element("div", %{ "class": "table-scroll" }, table)
+}
+
+project: (node, ctx, tight) => {
+    kind: node.kind
+    if(kind == "document") { ^Html.fragment(...projectChildren(node, ctx, false)) }
+    if(kind == "paragraph") {
+        if(tight) { ^Html.fragment(...projectChildren(node, ctx, false)) }
+        ^Html.element("p", ...projectChildren(node, ctx, false))
+    }
+    if(kind == "heading") {
+        level: if(node.level >= 1 && node.level <= 6) { node.level } else { 6 }
+        text: plainText(node)
+        id: ctx.ids.assign(text)
+        Acc.append(ctx.headings, {
+            level: level
+            id: id
+            text: text
+        })
+        ^Html.element("h" + Text.decimal(level), %{ "id": id }, ...projectChildren(node, ctx, false))
+    }
+    if(kind == "thematicBreak") { ^Html.element("hr") }
+    if(kind == "blockquote") { ^Html.element("blockquote", ...projectChildren(node, ctx, false)) }
+    if(kind == "list") {
+        items: projectChildren(node, ctx, node.tight)
+        if(node.ordered) {
+            if(node.start != null && node.start != 1) {
+                ^Html.element("ol", %{ "start": Text.decimal(node.start) }, ...items)
+            }
+            ^Html.element("ol", ...items)
+        }
+        ^Html.element("ul", ...items)
+    }
+    if(kind == "listItem") {
+        children: projectChildren(node, ctx, tight)
+        if(node.task != null) {
+            box: Html.element("input", %{
+                "type": "checkbox"
+                "disabled": true
+                "checked": node.task == true
+            })
+            ^Html.element("li", %{ "class": "task-list-item" }, box, " ", ...children)
+        }
+        ^Html.element("li", ...children)
+    }
+    if(kind == "codeBlock") {
+        info: if(node.info == null) { "" } else { Text.trimAscii(node.info) }
+        language: if(info.size() == 0) { null } else { Text.lowerAscii(Text.split(info, " ")[0]) }
+        if(language != null && !Http.isSegment(language)) { language = null }
+        ^Highlighting.codeBlock(node.value, language, ctx.budget, presentText)
+    }
+    if(kind == "htmlBlock") { ^Html.element("pre", %{ "class": "inert-html" }, presentText(node.value)) }
+    if(kind == "text") { ^presentText(node.value) }
+    if(kind == "emphasis") { ^Html.element("em", ...projectChildren(node, ctx, false)) }
+    if(kind == "strong") { ^Html.element("strong", ...projectChildren(node, ctx, false)) }
+    if(kind == "codeSpan") { ^Html.element("code", presentText(node.value)) }
+    if(kind == "link") {
+        href: destination(node.destination, ctx)
+        children: projectChildren(node, ctx, false)
+        if(href == null) { ^Html.fragment(...children) }
+        ^Html.a(%{ "href": href }, ...children)
+    }
+    if(kind == "image") { ^Html.element("span", %{ "class": "image-alt" }, presentText(plainText(node))) }
+    if(kind == "softBreak") { ^"\n" }
+    if(kind == "hardBreak") { ^Html.element("br") }
+    if(kind == "htmlInline") { ^presentText(node.value) }
+    if(kind == "strikethrough") { ^Html.element("del", ...projectChildren(node, ctx, false)) }
+    if(kind == "table") { ^projectTable(node, ctx) }
+    if(kind == "tableRow") { ^projectRow(node, ctx, null, false) }
+    if(kind == "tableCell") { ^Html.element("td", ...projectChildren(node, ctx, false)) }
+    // Outside the admitted profile: keep text inert.
+    presentText(plainText(node))
+}
+
+// Source -> { node, headings }.
+render: (source, ctx) => {
+    tree: Markdown.parse(
+        source,
+        profile: "commonmark-0.31.2-gfm-extensions",
+        positions: false
+    )
+    node: project(tree, ctx, false)
+    {
+        node: node
+        headings: Acc.finish(ctx.headings)
+    }
+}
+
+unquote: (value) => {
+    if(value.size() >= 2 && Text.startsWith(value, "\"") && Text.endsWith(value, "\"")) { Text.slice(value, 1, value.size() - 1) } else { value }
+}
+
+// Website-owned Markdown front matter: trusted metadata, separated from the
+// visible body. Answers { title, description, body }.
+frontMatter: (text) => {
+    plain: {
+        title: null
+        description: null
+        body: text
+    }
+    if(!Text.startsWith(text, "---\n")) { ^plain }
+    end: Text.indexOf(text, "\n---\n", 4)
+    if(end < 0) { ^plain }
+    title: null
+    description: null
+    Text.split(Text.slice(text, 4, end), "\n").each((line) => {
+        if(Text.startsWith(line, "title:")) { title = unquote(Text.trimAscii(Text.slice(line, 6, line.size()))) }
+        if(Text.startsWith(line, "description:")) { description = unquote(Text.trimAscii(Text.slice(line, 12, line.size()))) }
+    })
+    {
+        title: title
+        description: description
+        body: Text.slice(text, end + 5, text.size())
+    }
+}

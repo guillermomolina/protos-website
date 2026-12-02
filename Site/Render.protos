@@ -1,0 +1,122 @@
+// Complete page assembly
+//
+// Trusted constant shell segments (assets/shell/) are joined only at fixed
+// structural boundaries with fragments rendered by `std:html`. Every
+// variable value is rendered through `std:html`; there is no template
+// language. The 4 MiB limit covers the complete representation.
+
+Html: import("std:html")
+Arrays: import("std:collections/array")
+Config: import("./Config.protos")
+Text: import("./Text.protos")
+Acc: import("./ArrayAccumulator.protos")
+
+utf8Size: (text) => { Encoding.UTF8.encode(text).size() }
+
+failed: () => {
+    {
+        ok: false
+    }
+}
+
+// shell: { headStart, headEnd, bodyStart, bodyEnd }; page: { title,
+// description, canonicalPath, indexable, body }. Answers { ok, bytes }.
+page: (shell, model) => {
+    limit: Config.documents.maxPageBytes
+    fixed: utf8Size(shell.headStart) + utf8Size(shell.headEnd) + utf8Size(shell.bodyStart) + utf8Size(shell.bodyEnd)
+    if(fixed >= limit) { ^failed() }
+    canonical: Config.publicOrigin + model.canonicalPath
+    headItems: Acc.create()
+    Acc.append(headItems, Html.element("title", model.title))
+    Acc.append(headItems, Html.element("meta", %{
+        "name": "description"
+        "content": model.description
+    }))
+    Acc.append(headItems, Html.element("link", %{
+        "rel": "canonical"
+        "href": canonical
+    }))
+    Acc.append(headItems, Html.element("meta", %{
+        "property": "og:title"
+        "content": model.title
+    }))
+    Acc.append(headItems, Html.element("meta", %{
+        "property": "og:description"
+        "content": model.description
+    }))
+    Acc.append(headItems, Html.element("meta", %{
+        "property": "og:url"
+        "content": canonical
+    }))
+    if(!model.indexable) {
+        Acc.append(headItems, Html.element("meta", %{
+            "name": "robots"
+            "content": "noindex"
+        }))
+    }
+    remaining: limit - fixed
+    head: Error.handle(() => {
+        Html.render(Html.fragment(...Acc.finish(headItems)), limits: %{ "maxOutputBytes": remaining })
+    }, (error) => { null })
+    if(head == null) { ^failed() }
+    remaining = remaining - utf8Size(head)
+    if(remaining <= 0) { ^failed() }
+    body: Error.handle(() => {
+        Html.render(model.body, limits: %{ "maxOutputBytes": remaining })
+    }, (error) => { null })
+    if(body == null) { ^failed() }
+    bytes: Encoding.UTF8.encode(Text.join(Array(shell.headStart, head, shell.headEnd, shell.bodyStart, body, shell.bodyEnd), ""))
+    if(bytes.size() > limit) { ^failed() }
+    {
+        ok: true
+        bytes: bytes
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared structural fragments
+
+// items: [[label, href or null]]
+breadcrumbs: (items) => {
+    nodes: Arrays.map(items, (item) => {
+        if(item[1] == null) {
+            Html.element("li", %{ "aria-current": "page" }, item[0])
+        } else {
+            Html.element("li", Html.a(%{ "href": item[1] }, item[0]))
+        }
+    })
+    Html.element("nav", %{
+        "class": "breadcrumbs"
+        "aria-label": "Breadcrumb"
+    }, Html.element("ol", ...nodes))
+}
+
+toc: (headings) => {
+    selected: Arrays.filter(headings, (heading) => { heading.level == 2 || heading.level == 3 })
+    if(selected.size() == 0) { ^Html.fragment() }
+    items: Arrays.map(selected, (heading) => {
+        Html.element("li", %{ "class": "toc-level-" + Text.decimal(heading.level) },
+            Html.a(%{ "href": "#" + heading.id }, heading.text))
+    })
+    Html.element("nav", %{
+        "class": "toc"
+        "aria-labelledby": "toc-title"
+    }, Html.element("h2", %{ "id": "toc-title" }, "On this page"), Html.element("ul", ...items))
+}
+
+docLayout: (sidebar, article, headings) => {
+    Html.element("div", %{ "class": "doc-layout shell" },
+        Html.element("aside", %{
+            "class": "doc-sidebar"
+            "aria-label": "Documentation navigation"
+        }, sidebar),
+        Html.element("article", %{ "class": "doc-article" }, article),
+        Html.element("aside", %{ "class": "doc-toc" }, toc(headings)))
+}
+
+notice: (kind, ...children) => {
+    Html.element("div", %{
+        "class": "notice notice-" + kind
+        "role": "note"
+    }, ...children)
+}

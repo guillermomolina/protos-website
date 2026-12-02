@@ -17,56 +17,83 @@ semantics or maintained canonical language documentation.
   `guillermomolina/protos-project-docs:docs/project/**`.
 - Website-local implementation, content presentation, deployment behavior, and
   website-local Issues remain owned by this repository.
-- This repository may curate, render, index, style, navigate, and deploy those
-  sources from the exact revision recorded in `protos-source.lock.json`.
+- This repository may curate, render, index, style, navigate, and serve those
+  sources. Canonical documentation is read at runtime, anonymously and
+  read-only, from exact Git revisions of `guillermomolina/protos`; every served
+  representation identifies the exact commit it was rendered from.
 - Generated/materialized canonical Protos inputs must not be committed as a
   separately maintained content fork.
-- Syntax highlighting must consume the reusable non-normative TextMate grammar
-  owned by `guillermomolina/protos-vscode-extension`.
-- The exact extension revision consumed by the website is recorded in
-  `protos-vscode-source.lock.json`.
-- This repository may adapt renderer registration metadata but must not maintain
-  an independent Protos grammar.
 - Website work must not silently redefine Protos semantics.
 - Formal Protos work coordinated from `guillermomolina/protos` must not be
   duplicated as an independent formal lifecycle here. When such work requires a
   durable project record, that record belongs in
-  `guillermomolina/protos-project-docs`; website source, generated site
-  artifacts, deployment evidence, and website-local documentation remain in this
-  repository unless separately governed.
+  `guillermomolina/protos-project-docs`; website source, deployment evidence,
+  and website-local documentation remain in this repository unless separately
+  governed.
 
 ## Architecture
 
-WEB001-B ratified, with its original hosting component superseded by WEB001-F:
+WEB016-B-C is the selected architecture. It supersedes the WEB001-B/F/G/H
+Astro + Starlight static build, the Node-based build/production toolchain, the
+NGINX/njs serving runtime, the website consumption of the VS Code TextMate
+grammar, and the dual amd64/arm64 image publication. None of those remains a
+supported or fallback production path.
 
-- independent companion repository;
-- exact-SHA read-only Protos source consumption;
-- native Node and Docker Compose local execution through the same contracts;
-- Astro + Starlight;
-- static output;
-- one self-hosted production path using an immutable static-serving image behind
-  a private reverse proxy;
-- NGINX Unprivileged as the WEB001-G production static-serving runtime, using an
-  Alpine slim image pinned by exact version and immutable digest;
-- WEB001-H publishes the production image to GHCR from GitHub Actions and
-  production consumes the published image by immutable manifest digest;
-- the registry workflow may publish a full commit-SHA tag for discovery, but a
-  mutable tag is never deployment authority;
-- the production image is published for `linux/amd64` and `linux/arm64`; because
-  Astro output is architecture-independent, the Node build stage runs on
-  `$BUILDPLATFORM` and the final serving stage resolves per target platform
-  without QEMU;
-- registry publication uses only the repository-scoped ephemeral `GITHUB_TOKEN`
-  with `packages: write`; no personal access token is stored for publication;
-- the published container package must be anonymously readable before the
-  publication workflow is considered successful;
-- the public repository owns only portable build/serving/delivery behavior;
+- The website is one Protos Native Linux x86_64 process.
+- The application is a Protos package (`package.toml`, `protos.lock`)
+  with no external package dependencies. Source analysis is provided
+  by the installed Protos Standard Library (I191).
+- A RootActor owns application state and every resource capability: Network,
+  Resolver, Timing, the confined Filesystem, an explicitly granted Clock used
+  only for wall-clock requirements, TLS trust anchors, outbound request
+  coordination, catalog snapshots, caches, D064 publications and fixed assets.
+- HTTP is served by the Standard Library HTTP Host (`std:http/host`) with
+  Workers created through the exported `Handler.makeHandler` factory. Routing
+  and rendering are Worker-local; Workers never receive Network, Resolver,
+  Filesystem, Timing or Clock.
+- Actor communication uses ordinary transferable Protos data (Strings, Bytes,
+  Arrays, Maps, ordinary records). Actor messages are never JSON-encoded, and no
+  live resource, Closure, Future, TLS session, capability or resolved module
+  reference is sent as message data.
+- Source highlighting is native Protos highlighting through
+  `std:source/highlight` from the installed Standard Library. The website
+  maintains no Protos grammar and no TextMate/Shiki path.
+- Standard Library API documentation (D064) is consumed from its independently
+  published GHCR OCI artifact, selected by `protos-d064-publications.json` and
+  verified by exact manifest and content SHA-256 digests. D064 provenance is
+  never derived from the main documentation catalog revision.
+- Strict revision and source provenance: documents are fetched only from exact
+  admitted commit/tree/blob identities; no request can select a branch, tag,
+  repository, URL or filesystem path.
+- Production ingress is a private Traefik reverse proxy with external TLS
+  termination. The application backend is never exposed as a public listener.
+- The production image is Linux amd64 only, runs as a non-root user with
+  read-only application files, contains no JVM and no Node process, and is
+  built only from a verified Native distribution with explicit provenance.
+- The registry workflow may publish a full commit-SHA tag for discovery, but a
+  mutable tag is never deployment authority; deployment consumes an immutable
+  manifest digest.
+- Registry publication uses only the repository-scoped ephemeral
+  `GITHUB_TOKEN` with `packages: write`; no personal access token is stored.
+- The published container package must be anonymously readable before the
+  publication workflow is considered successful.
+- The public repository owns only portable build/serving/delivery behavior;
   routing, TLS, network names, host paths, credentials, and production
-  orchestration remain private deployment concerns;
-- GitHub Pages is superseded and is not retained as a standby production path;
-- no write authority from the website to `guillermomolina/protos`;
-- any future code-executing playground is a separate security/deployment
-  boundary.
+  orchestration remain private deployment concerns.
+- No write authority from the website to `guillermomolina/protos`; upstream
+  reads are anonymous and public.
+- The runtime Filesystem grant is restricted to the prepared data directory.
+- There is no playground or code execution of displayed source; any future
+  code-executing playground is a separate security/deployment boundary.
+
+## WEB016 implementation versus deployment
+
+WEB016-C/D is the implementation slice: application code, tests, preparation
+scripts and image/workflow contracts. It does not approve publication,
+deployment, ingress validation or cutover. WEB016-E is the separate gate that
+selects the production Native artifact identity, validates protected ingress,
+publishes the image and performs cutover. Nothing in WEB016-C/D may deploy or
+cut over the website automatically.
 
 ## Working rules
 
@@ -77,7 +104,8 @@ WEB001-B ratified, with its original hosting component superseded by WEB001-F:
 - Commit messages are a single line: no body and no AI attribution trailers
   (no `Co-Authored-By`, "Generated with", or similar).
 - Pin third-party GitHub Actions to immutable full commit SHAs.
-- Keep dependency locks committed.
+- Keep dependency locks committed (`protos.lock`, `protos-runtime.lock.json`).
+- Do not commit prepared data; it is generated.
 - Treat `tmp` as repository-local scratch; it may be a symlink and must remain
   ignored.
 - If implementation exposes a substantive new architecture, security, identity,

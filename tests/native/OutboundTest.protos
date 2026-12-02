@@ -1,0 +1,163 @@
+// Outbound coordination tests with injected local callables (no network)
+// Exchanges are local objects answering the Future messages the coordinator
+// uses (value, cancel). Fake Timing follows the real observeUntil contract:
+// it answers the exact source result, signals the source Error, or signals
+// DeadlineExceeded.
+
+A: import("./Assert.protos")
+Config: import("../../Site/Config.protos")
+Upstreams: import("../../Site/Upstreams.protos")
+
+exchange: (response) => {
+    {
+        cancelled: false
+        settled: true
+        value: () => { response }
+        cancel: () => {
+            this.cancelled = true
+            null
+        }
+    }
+}
+
+failingExchange: () => {
+    {
+        cancelled: false
+        value: () => { Error { message: "connection closed" }.signal() }
+        cancel: () => {
+            this.cancelled = true
+            null
+        }
+    }
+}
+
+// mode: "answer" | "deadline" | "fail"
+fakeTiming: () => {
+    {
+        now: 0
+        mode: "answer"
+        monotonicNanoseconds: () => { this.now }
+        observeUntil: (future, deadline) => {
+            mode: this.mode
+            {
+                value: () => {
+                    if(mode == "deadline") { DeadlineExceeded().signal() }
+                    future.value()
+                }
+            }
+        }
+    }
+}
+
+fakeClock: (seconds) => {
+    {
+        epochNanoseconds: () => { seconds * 1000000000 }
+    }
+}
+
+coordinator: (timing) => {
+    Upstreams.makeCoordinator(
+        null,
+        null,
+        timing,
+        fakeClock(1000),
+        null,
+        (id) => { null }
+    )
+}
+
+restUrl: "https://api.github.com/repos/guillermomolina/protos/commits/main"
+rawUrl: "https://raw.githubusercontent.com/guillermomolina/protos/" + A.repeat("a", 40) + "/spec/A.md"
+
+ok: () => { A.response(200, Array(), A.utf8("{}")) }
+
+tests: [
+    ["successful observation answers the original response", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        original: ok()
+        c.requestOne = (url, request, limits) => { exchange(original) }
+        result: c.get(restUrl, Array(), 1024)
+        A.check(result.ok, "response")
+        A.check(result.body == original.body, "exact response body")
+        A.equal(c.active, 0, "slot released exactly once")
+    }],
+    ["REST rolling-hour budget", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        c.requestOne = (url, request, limits) => { exchange(ok()) }
+        index: 0
+        while(index < Config.outbound.restRequestsPerWindow) {
+            A.check(c.get(restUrl, Array(), 1024).ok, "within budget")
+            index = index + 1
+        }
+        A.equal(c.get(restUrl, Array(), 1024).reason, "budget", "41st refused")
+        timing.now = Config.outbound.restWindowNanoseconds + 1
+        A.check(c.get(restUrl, Array(), 1024).ok, "window rolls")
+    }],
+    ["Retry-After blocks REST work for a bounded delay", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        c.requestOne = (url, request, limits) => { exchange(A.response(429, Array(Array("Retry-After", A.ascii("120"))), A.utf8(""))) }
+        c.get(restUrl, Array(), 1024)
+        A.equal(c.get(restUrl, Array(), 1024).reason, "rate-limited", "blocked")
+        timing.now = 121000000000
+        c.requestOne = (url, request, limits) => { exchange(ok()) }
+        A.check(c.get(restUrl, Array(), 1024).ok, "unblocked after delay")
+    }],
+    ["rate-limit reset uses Clock.epochNanoseconds", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        c.requestOne = (url, request, limits) => {
+            exchange(A.response(403, Array(Array("X-RateLimit-Remaining", A.ascii("0")), Array("X-RateLimit-Reset", A.ascii("1060"))), A.utf8("")))
+        }
+        c.get(restUrl, Array(), 1024)
+        A.equal(c.get(restUrl, Array(), 1024).reason, "rate-limited", "blocked until reset")
+        timing.now = 61000000000
+        c.requestOne = (url, request, limits) => { exchange(ok()) }
+        A.check(c.get(restUrl, Array(), 1024).ok, "reset translated to monotonic time")
+    }],
+    ["DeadlineExceeded: cancel, keep the slot until terminal outcome", () => {
+        timing: fakeTiming()
+        timing.mode = "deadline"
+        c: coordinator(timing)
+        owned: exchange(ok())
+        c.requestOne = (url, request, limits) => { owned }
+        A.equal(c.get(rawUrl, Array(), 1024).reason, "deadline", "deadline outcome")
+        A.check(owned.cancelled, "owned exchange explicitly cancelled")
+        A.equal(c.active, 1, "slot still accounted")
+        A.equal(c.retiring, 1, "pending retirement")
+        c.awaitRetirement(c.nextExchange)
+        A.equal(c.active, 0, "released after terminal outcome")
+        c.awaitRetirement(c.nextExchange)
+        A.equal(c.active, 0, "no double release")
+    }],
+    ["non-deadline observation failure is not classified as deadline", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        owned: failingExchange()
+        c.requestOne = (url, request, limits) => { owned }
+        A.equal(c.get(rawUrl, Array(), 1024).reason, "transport", "failure category preserved")
+        A.equal(c.retiring, 1, "retirement still awaits the terminal outcome")
+        c.awaitRetirement(c.nextExchange)
+        A.equal(c.active, 0, "released once the failure is observed as terminal")
+    }],
+    ["four-operation bound and unsupported encodings", () => {
+        timing: fakeTiming()
+        c: coordinator(timing)
+        c.active = Config.outbound.concurrentOperations
+        A.equal(c.get(restUrl, Array(), 1024).reason, "saturated", "fifth refused without queueing")
+        c.active = 0
+        c.requestOne = (url, request, limits) => { exchange(A.response(200, Array(Array("Content-Encoding", A.ascii("gzip"))), A.utf8(""))) }
+        A.equal(c.get(rawUrl, Array(), 1024).reason, "encoding", "gzip refused")
+    }],
+    ["fixed outbound identities and dates", () => {
+        A.check(Upstreams.allowedUrl(restUrl), "commits")
+        A.check(!Upstreams.allowedUrl("https://api.github.com/repos/other/repo/commits/main"), "other repository")
+        A.check(!Upstreams.allowedUrl("https://raw.githubusercontent.com/guillermomolina/protos-evil/x"), "prefix confusion")
+        A.check(!Upstreams.allowedUrl("http://127.0.0.1:18181/ok"), "no loopback fixture upstream in production")
+        A.check(!Upstreams.isRest(rawUrl), "raw is not REST")
+        A.equal(Upstreams.httpDateSeconds("Sun, 06 Nov 1994 08:49:37 GMT"), 784111777, "IMF-fixdate")
+        A.check(Upstreams.httpDateSeconds("Sunday, 06-Nov-94 08:49:37 GMT") == null, "obsolete format refused")
+    }]
+]
