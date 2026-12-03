@@ -139,13 +139,14 @@ makeCoordinator: (network, resolver, timing, clock, trustDescriptor, scheduleRet
         }
 
         snapshot: () => {
-            now: this.now()
+            owner: this
+            now: owner.now()
             {
-                active: this.active
-                retiring: this.retiring
-                restUsed: this.restUsage(now)
+                active: owner.active
+                retiring: owner.retiring
+                restUsed: owner.restUsage(now)
                 restLimit: Config.outbound.restRequestsPerWindow
-                blockedNanoseconds: if(this.blockedUntil > now) { this.blockedUntil - now } else { 0 }
+                blockedNanoseconds: if(owner.blockedUntil > now) { owner.blockedUntil - now } else { 0 }
             }
         }
 

@@ -129,6 +129,22 @@ tests: [
     }],
     ["errors without a message slot are failures", () => {
         A.check(A.signals(() => { Error().signal() }), "bare Error signaled")
+
+        bare: Error()
+        A.check(A.diagnostic(bare, "message") == null, "absent message")
+        A.check(A.diagnostic(bare, "kind") == null, "absent kind")
+
+        labelled: Error {
+            message: "test failure"
+            kind: "fixture"
+        }
+
+        A.equal(A.diagnostic(labelled, "message"), "test failure", "message")
+        A.equal(A.diagnostic(labelled, "kind"), "fixture", "kind")
+
+        numeric: Error { message: 42 }
+        A.check(A.diagnostic(numeric, "message") == null, "non-String payload")
+
     }],
     ["Arrays copy operations", () => {
         values: Array(3, 1, 2)

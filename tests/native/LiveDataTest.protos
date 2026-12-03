@@ -16,6 +16,29 @@ tests: [
         A.check(Releases.normalize(Json.parseBytes(invalid, 524288)) == null, "invalid date refused")
         A.check(!Releases.validTag("v0.4.264-SNAPSHOT"), "SNAPSHOT is not a release tag")
     }],
+    ["announcements XML security belongs to the parser", () => {
+        root: "<feed xmlns=\"http://www.w3.org/2005/Atom\"/>"
+
+        rejected: Array(
+            "<!DOCTYPE feed>" + root,
+            "<!DOCTYPE feed SYSTEM \"https://example.invalid/feed.dtd\">" + root,
+            "<!DOCTYPE feed [<!ENTITY x \"test\">]>" + root,
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">&undefined;</feed>"
+        )
+
+        for(value in rejected) {
+            A.check(
+                !Announcements.normalize(A.utf8(value)).ok,
+                "unsafe XML rejected"
+            )
+        }
+
+        valid: Announcements.normalize(
+            A.utf8("<!-- <!DOCTYPE and <!ENTITY are unsupported -->" + root)
+        )
+
+        A.check(valid.ok, "ordinary XML comment admitted")
+    }],
     ["announcements feed", () => {
         result: Announcements.normalize(F.atom)
         A.check(result.ok, "admitted")

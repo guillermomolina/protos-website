@@ -11,6 +11,7 @@
 # published release.
 
 PROTOS ?= protos
+LOG ?= off
 CA_BUNDLE ?= /etc/ssl/certs/ca-certificates.crt
 DATA_DIR ?= .prepared/data
 BIND_ADDR ?= 127.0.0.1
@@ -37,7 +38,7 @@ prepare-assets:
 	  --listen-address "$(BIND_ADDR)" --listen-port "$(PORT)"
 
 run:
-	PROTOS="$(PROTOS)" DATA_DIR="$(abspath $(DATA_DIR))" sh scripts/run-local.sh
+	PROTOS="$(PROTOS)" DATA_DIR="$(abspath $(DATA_DIR))" sh scripts/run-local.sh --log="$(LOG)"
 
 # Verify prepared local inputs and the package manifest.
 check:

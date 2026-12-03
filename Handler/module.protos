@@ -9,6 +9,15 @@
 Routes: import("../Site/Routes.protos")
 
 this.makeHandler: (initialization) => {
-    worker: Routes.makeWorker(initialization.data)
-    Routes.makeDispatcher(worker)
+    data: initialization.data
+    worker: Routes.makeWorker(data)
+    dispatch: Routes.makeDispatcher(worker)
+
+    if(initialization.briefLog) {
+        Routes.withBriefLog(dispatch, (line) => {
+            data.request("logRequest", line).value()
+        })
+    } else {
+        dispatch
+    }
 }

@@ -47,3 +47,14 @@ got: (status, headers, body) => {
         body: body
     }
 }
+
+// Optional diagnostic payload: never assume that Error owns these slots.
+diagnostic: (failure, name) => {
+    for(slot in failure.slotNames()) {
+        if(slot == name) {
+            value: failure.slotValue(name)
+            ^if(String.recognizes(value)) { value } else { null }
+        }
+    }
+    null
+}

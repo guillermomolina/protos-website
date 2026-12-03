@@ -175,14 +175,14 @@ activityItem: (kind, entry) => {
         ^Html.element("li",
             external(entry.href, "#" + Text.decimal(entry.number) + " · " + entry.title),
             el("span", "project-signal-detail", "Updated ",
-                Html.element("time", %{ "datetime": entry.updatedAt }, dateText(entry.updatedAt))))
+                Html.element("span", %{ "data-datetime": entry.updatedAt }, dateText(entry.updatedAt))))
     }
     state: if(entry.status == "completed") { if(entry.conclusion == null) { "completed" } else { entry.conclusion } } else { entry.status }
     tail: if(entry.branch == null) { "" } else { " · " + entry.branch }
     Html.element("li",
         external(entry.href, entry.name),
         el("span", "project-signal-detail", "Workflow run: " + Text.replaceAll(state, "_", " ") + " · ",
-            Html.element("time", %{ "datetime": entry.createdAt }, dateText(entry.createdAt)), tail))
+            Html.element("span", %{ "data-datetime": entry.createdAt }, dateText(entry.createdAt)), tail))
 }
 
 activityPanel: (kind, title, status, moreHref, moreText, fallback) => {

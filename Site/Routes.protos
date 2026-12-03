@@ -108,6 +108,13 @@ makeWorker: (data) => {
 
         call: (operation, ...arguments) => { this.data.request(operation, ...arguments).value() }
 
+        homeReplies: () => {
+            dataRef: this.data
+            collectHomeReplies((operation) => {
+                dataRef.request(operation)
+            })
+        }
+
         siteData: () => {
             if(this.site == null) { this.site = this.call("site") }
             this.site
@@ -357,13 +364,25 @@ optionalFeed: (reply) => {
     }
 }
 
+// Admit every request before the first Future wait.
+collectHomeReplies: (request) => {
+    pending: Array(
+        request("release"),
+        request("announcements"),
+        request("issues"),
+        request("actions")
+    )
+    Arrays.map(pending, (future) => { future.value() })
+}
+
 homePage: (worker, request) => {
-    releaseReply: worker.call("release")
+    replies: worker.homeReplies()
+    releaseReply: replies[0]
     live: {
         release: if(releaseReply.status == "ok") { releaseReply.data } else { null }
-        news: optionalFeed(worker.call("announcements"))
-        issues: optionalFeed(worker.call("issues"))
-        actions: optionalFeed(worker.call("actions"))
+        news: optionalFeed(replies[1])
+        issues: optionalFeed(replies[2])
+        actions: optionalFeed(replies[3])
     }
     htmlPage(worker, request, 200, Pages.home(live))
 }
@@ -541,5 +560,54 @@ makeDispatcher: (worker) => {
     router: fixedRouter(worker)
     (request) => {
         dispatch(worker, router, request)
+    }
+}
+
+// Optional bounded diagnostics, not a wire-level access log.
+emitBrief: (emit, request, status) => {
+    Error.handle(() => {
+        admitted: Http.admitTarget(request.target)
+        path: if(admitted.ok) {
+            admitted.path
+        } else {
+            "invalid-target"
+        }
+
+        if(path.size() > 160) {
+            path = Text.slice(path, 0, 160) + "..."
+        }
+
+        method: if(Arrays.contains(
+            Array("GET", "HEAD", "POST", "PUT",
+                "DELETE", "OPTIONS", "PATCH"),
+            request.method
+        )) {
+            request.method
+        } else {
+            "OTHER"
+        }
+
+        result: if(String.recognizes(status)) {
+            status
+        } else {
+            Text.decimal(status)
+        }
+
+        emit("HTTP " + method + " " + path + " " + result)
+    }, (error) => { null })
+    null
+}
+
+withBriefLog: (handler, emit) => {
+    (request) => {
+        response: Error.handle(() => {
+            handler(request)
+        }, (error) => {
+            emitBrief(emit, request, "ERROR")
+            error.signal()
+        })
+
+        emitBrief(emit, request, response.status)
+        response
     }
 }

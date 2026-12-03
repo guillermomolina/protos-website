@@ -3,6 +3,7 @@
 // and answers { total, failures }.
 
 Text: import("../../Site/Text.protos")
+A: import("./Assert.protos")
 
 suites: [
     ["Utilities", import("./UtilitiesTest.protos")],
@@ -40,14 +41,8 @@ run: (output) => {
             } else {
                 failures = failures + 1
                 output("FAIL " + suite[0] + ": " + test[0])
-                message: Error.handle(
-                    () => { outcome.error.message },
-                    (error) => { null }
-                )
-                kind: Error.handle(
-                    () => { outcome.error.kind },
-                    (error) => { null }
-                )
+                message: A.diagnostic(outcome.error, "message")
+                kind: A.diagnostic(outcome.error, "kind")
                 if(String.recognizes(message)) {
                     output("  DETAIL: " + message)
                 } else {

@@ -13,6 +13,7 @@ Service: import("../Site/Service.protos")
 handlerRef: import.resolve("self:Handler")
 
 this.service: () => {
+    briefLog: Service.briefLogging(process.args())
     writer: TextWriter(
         process.stdout(),
         process.stdoutEncoding()
@@ -36,6 +37,7 @@ this.service: () => {
         output
     )
 
+    behavior.briefLog = briefLog
     Actor.current().send("start")
     behavior
 }

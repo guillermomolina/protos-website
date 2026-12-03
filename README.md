@@ -91,6 +91,17 @@ repository renders, navigates and serves it without maintaining a content fork.
 
 ## Local development
 
+Optional brief application-level request logging:
+
+    make run LOG=brief
+
+The default is LOG=off. Brief logging records the method, bounded
+admitted path without query parameters and application response status,
+or ERROR when dispatch signals an Error. The RootActor owns the writer.
+No visitor IPs, cookies, headers or request/response bodies are logged.
+This is not a wire-level access log.
+
+
 Order: prepare, check, test, run, smoke. Only the installed Protos Native
 runtime and the local preparation tools are required.
 

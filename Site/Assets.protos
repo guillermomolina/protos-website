@@ -121,10 +121,11 @@ load: (filesystem) => {
     publicAssets.each((entry) => {
         bytes: readVerified(filesystem, inventory, entry[1], Config.assets.maxAssetBytes)
         if(bytes == null) { missing = Text.join(entry[1], "/") } else {
+            verifiedDigest: inventory[Text.join(entry[1], "/")].sha256
             assets[entry[0]] = {
                 bytes: bytes
                 contentType: entry[2]
-                etag: Http.etag(Text.sha256Hex(bytes))
+                etag: Http.etag(verifiedDigest)
             }
         }
     })

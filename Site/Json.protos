@@ -7,6 +7,7 @@
 
 JSON: import("std:json/json")
 Text: import("./Text.protos")
+Acc: import("./ArrayAccumulator.protos")
 
 // Strict UTF-8 (JSON BOM policy: one initial BOM ignored), bounded, then the
 // Standard Library parser. Answers the root node or null.
@@ -99,5 +100,15 @@ str: (value) => { JSON.string(value) }
 int: (value) => { JSON.number(value, 0) }
 optionalStr: (value) => { if(value == null) { JSON.nullValue() } else { JSON.string(value) } }
 arr: (nodes) => { JSON.array(...nodes) }
-obj: (pairs) => { JSON.object(...pairs) }
+obj: (pairs) => {
+    flat: Acc.create()
+    for(pair in pairs) {
+        if(!Array.recognizes(pair) || pair.size() != 2) {
+            Error { message: "invalid JSON member pair" }.signal()
+        }
+        Acc.append(flat, pair[0])
+        Acc.append(flat, pair[1])
+    }
+    JSON.object(...Acc.finish(flat))
+}
 encodeBytes: (node) => { Encoding.UTF8.encode(JSON.encode(node)) }

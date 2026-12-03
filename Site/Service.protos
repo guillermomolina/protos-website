@@ -29,6 +29,15 @@ ProjectStatus: import("./ProjectStatus.protos")
 D064: import("./D064.protos")
 Assets: import("./Assets.protos")
 
+briefLogging: (arguments) => {
+    if(arguments.size() == 0) { ^false }
+    if(arguments.size() == 1) {
+        if(arguments[0] == "--log=off") { ^false }
+        if(arguments[0] == "--log=brief") { ^true }
+    }
+    Error { message: "expected --log=off or --log=brief" }.signal()
+}
+
 githubJson: "application/vnd.github+json"
 
 unavailable: (reason) => {
@@ -58,6 +67,7 @@ make: (capabilities, handlerRef, output) => {
         handlerRef: handlerRef
         output: output
 
+        briefLog: false
         host: null
         ready: false
         startFailure: null
@@ -88,6 +98,11 @@ make: (capabilities, handlerRef, output) => {
             null
         }
 
+        logRequest: (line) => {
+            if(this.briefLog) { this.report(line) }
+            null
+        }
+
         start: () => {
             loaded: Assets.load(this.filesystem)
             if(!loaded.ok) { ^this.fail("prepared data unavailable: " + loaded.missing) }
@@ -103,11 +118,12 @@ make: (capabilities, handlerRef, output) => {
                     address: address,
                     port: loaded.listen.port
                 ).value()
+                logging: this.briefLog
                 this.host = Host.owningWithFactory(
                     listener,
                     this.handlerRef,
                     "makeHandler",
-                    { data: Actor.current() },
+                    { data: Actor.current(); briefLog: logging },
                     workers: Config.http.workers,
                     maxConnections: Config.http.maxConnections,
                     maxPendingAccepts: Config.http.maxPendingAccepts,
@@ -141,14 +157,15 @@ make: (capabilities, handlerRef, output) => {
         }
 
         health: () => {
+            owner: this
             {
-                ready: this.ready
-                failure: this.startFailure
-                assets: if(this.prepared == null) { 0 } else { this.prepared.assets.size() }
-                outbound: if(this.upstreams == null) { null } else { this.upstreams.snapshot() }
-                metadataEntries: this.metadata.size()
-                sourceEntries: this.sources.size()
-                inFlight: this.inFlight.size()
+                ready: owner.ready
+                failure: owner.startFailure
+                assets: if(owner.prepared == null) { 0 } else { owner.prepared.assets.size() }
+                outbound: if(owner.upstreams == null) { null } else { owner.upstreams.snapshot() }
+                metadataEntries: owner.metadata.size()
+                sourceEntries: owner.sources.size()
+                inFlight: owner.inFlight.size()
             }
         }
 
@@ -161,10 +178,11 @@ make: (capabilities, handlerRef, output) => {
         }
 
         site: () => {
-            if(this.prepared == null) { ^null }
+            owner: this
+            if(owner.prepared == null) { ^null }
             {
-                shell: this.prepared.shell
-                content: this.prepared.content
+                shell: owner.prepared.shell
+                content: owner.prepared.content
             }
         }
 
@@ -252,6 +270,12 @@ make: (capabilities, handlerRef, output) => {
         // failure never overwrites last-known-good data, and an obsolete
         // generation never touches newer backoff or descriptor state.
         runRefresh: (key, generation) => {
+            refreshStarted: if(this.briefLog &&
+                Arrays.contains(
+                    Array("release", "news", "issues", "actions"),
+                    key
+                )) { this.now() } else { null }
+
             cache: this.cacheFor(key)
             result: loadFailure("interrupted")
             (() => {
@@ -269,6 +293,18 @@ make: (capabilities, handlerRef, output) => {
                 this.inFlight.finish(key, generation)
                 this.forgetDescriptor(key, generation)
             })
+            if(refreshStarted != null) {
+                elapsed: (this.now() - refreshStarted).div(1000000)
+                outcome: if(result.ok) {
+                    "OK"
+                } else {
+                    result.reason
+                }
+                this.report(
+                    "REFRESH " + key + " " + outcome +
+                    " " + Text.decimal(elapsed) + "ms"
+                )
+            }
             result
         }
 
@@ -346,7 +382,12 @@ make: (capabilities, handlerRef, output) => {
 
         loadRelease: () => {
             response: this.githubGet(Releases.endpoint, Config.responseBytes.release)
-            if(!response.ok || response.status != 200) { ^loadFailure("release-unavailable") }
+            if(!response.ok) {
+                ^loadFailure("release-" + response.reason)
+            }
+            if(response.status != 200) {
+                ^loadFailure("release-http-" + Text.decimal(response.status))
+            }
             release: Releases.normalize(Json.parseBytes(response.body, Config.responseBytes.release))
             if(release == null) { ^loadFailure("release-invalid") }
             {
@@ -359,7 +400,12 @@ make: (capabilities, handlerRef, output) => {
 
         loadNews: () => {
             response: this.upstreams.get(Announcements.feedUrl, Array(Http.header("Accept", "application/atom+xml")), Config.responseBytes.announcements)
-            if(!response.ok || response.status != 200) { ^loadFailure("news-unavailable") }
+            if(!response.ok) {
+                ^loadFailure("news-" + response.reason)
+            }
+            if(response.status != 200) {
+                ^loadFailure("news-http-" + Text.decimal(response.status))
+            }
             normalized: Announcements.normalize(response.body)
             if(!normalized.ok) { ^loadFailure("news-invalid") }
             {
@@ -372,7 +418,12 @@ make: (capabilities, handlerRef, output) => {
 
         loadStatus: (kind, url) => {
             response: this.githubGet(url, Config.responseBytes.projectStatus)
-            if(!response.ok || response.status != 200) { ^loadFailure(kind + "-unavailable") }
+            if(!response.ok) {
+                ^loadFailure(kind + "-" + response.reason)
+            }
+            if(response.status != 200) {
+                ^loadFailure(kind + "-http-" + Text.decimal(response.status))
+            }
             node: Json.parseBytes(response.body, Config.responseBytes.projectStatus)
             normalized: if(kind == "issues") { ProjectStatus.normalizeIssues(node) } else { ProjectStatus.normalizeRuns(node) }
             if(!normalized.ok) { ^loadFailure(kind + "-invalid") }

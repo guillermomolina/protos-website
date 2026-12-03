@@ -24,4 +24,4 @@ exec "$PROTOS" run \
     --allow-timing \
     --allow-clock \
     --allow-filesystem="$DATA_DIR" \
-    --service=service Main
+    --service=service Main "$@"

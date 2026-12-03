@@ -6,8 +6,347 @@ Text: import("../../Site/Text.protos")
 LegacyRoutes: import("../../Site/LegacyRoutes.protos")
 Sitemap: import("../../Site/Sitemap.protos")
 Routes: import("../../Site/Routes.protos")
+Service: import("../../Site/Service.protos")
+Upstreams: import("../../Site/Upstreams.protos")
+F: import("./Fixtures.protos")
+Json: import("../../Site/Json.protos")
+Releases: import("../../Site/Releases.protos")
+Announcements: import("../../Site/Announcements.protos")
+ProjectStatus: import("../../Site/ProjectStatus.protos")
+
+liveRoutes: [
+    ["release", "/api/live/release"],
+    ["news", "/api/live/news"],
+    ["issues", "/api/live/issues"],
+    ["actions", "/api/live/actions"]
+]
+
+fixtureService: () => {
+    timer: {
+        monotonicNanoseconds: () => { 0 }
+    }
+    capabilities: {
+        network: null
+        resolver: null
+        timing: timer
+        clock: null
+        filesystem: null
+    }
+    service: Service.make(
+        capabilities, null, (message) => { null }
+    )
+
+    payloads: Map()
+    payloads["release"] = Releases.normalize(
+        Json.parseBytes(F.releases, 524288)
+    )
+    payloads["news"] = Announcements.normalize(F.atom).entries
+    payloads["issues"] = ProjectStatus.normalizeIssues(
+        Json.parseBytes(F.issues, 786432)
+    ).entries
+    payloads["actions"] = ProjectStatus.normalizeRuns(
+        Json.parseBytes(
+            F.actions(Array(F.run(1, "completed", "success"))),
+            786432
+        )
+    ).entries
+
+    service.load = (key, generation) => {
+        {
+            ok: true
+            identity: key
+            cost: 1
+            payload: payloads[key]
+        }
+    }
+
+    service.prepared = {
+        assets: Map()
+        content: Map()
+        shell: {
+            headStart: "<!doctype html><html><head>"
+            headEnd: "</head>"
+            bodyStart: "<body>"
+            bodyEnd: "</body></html>"
+        }
+    }
+    service.ready = true
+
+    for(pair in liveRoutes) {
+        key: pair[0]
+        generation: service.metadata.nextGeneration(key)
+        result: service.runRefresh(key, generation)
+        A.check(result.ok, "fixture refresh " + key)
+        A.equal(
+            service.metadata.lookup(key, 0).state,
+            "fresh",
+            "fixture cached " + key
+        )
+    }
+    service
+}
+
+fixtureDispatcher: (service) => {
+    worker: Routes.makeWorker(null)
+    worker.homeReplies = () => {
+        Array(
+            service.release(),
+            service.announcements(),
+            service.issues(),
+            service.actions()
+        )
+    }
+    worker.call = (operation, ...arguments) => {
+        if(operation == "site") { ^service.site() }
+        if(operation == "asset") {
+            ^service.asset(arguments[0])
+        }
+        if(operation == "announcements") {
+            ^service.announcements()
+        }
+        service.simple(operation)
+    }
+    Routes.makeDispatcher(worker)
+}
+
+requestFor: (path) => {
+    {
+        method: "GET"
+        target: A.ascii(path)
+        headers: Array()
+        body: null
+    }
+}
 
 tests: [
+    ["homepage schedules all feeds before awaiting", () => {
+        scheduled: Array()
+        observed: Array()
+
+        replies: Routes.collectHomeReplies((operation) => {
+            scheduled = Arrays.append(scheduled, operation)
+
+            {
+                value: () => {
+                    A.equal(
+                        scheduled.size(),
+                        4,
+                        "all requests admitted before waiting"
+                    )
+                    observed = Arrays.append(observed, operation)
+                    operation
+                }
+            }
+        })
+
+        expected: "release,announcements,issues,actions"
+
+        A.equal(Text.join(scheduled, ","), expected, "admission order")
+        A.equal(Text.join(observed, ","), expected, "observation order")
+        A.equal(Text.join(replies, ","), expected, "result order")
+    }],
+    ["brief logging configuration", () => {
+        A.check(!Service.briefLogging(Array()), "default off")
+        A.check(
+            !Service.briefLogging(Array("--log=off")),
+            "explicit off"
+        )
+        A.check(
+            Service.briefLogging(Array("--log=brief")),
+            "brief"
+        )
+        A.check(
+            A.signals(() => {
+                Service.briefLogging(Array("--log=invalid"))
+            }),
+            "unknown option rejected"
+        )
+    }],
+    ["brief request logging preserves dispatch", () => {
+        lines: Array()
+
+        emit: (line) => {
+            lines = Arrays.append(lines, line)
+            null
+        }
+
+        handler: Routes.withBriefLog(
+            (request) => {
+                A.response(200, Array(), A.utf8("ok"))
+            },
+            emit
+        )
+
+        response: handler(
+            requestFor("/api/live/release?x=private")
+        )
+
+        A.equal(response.status, 200, "response preserved")
+        A.equal(Text.decodeUtf8(response.body), "ok", "body preserved")
+        A.equal(lines.size(), 1, "one log")
+        A.equal(
+            lines[0],
+            "HTTP GET /api/live/release 200",
+            "query omitted"
+        )
+
+        failure: Error { message: "fixture failure" }
+
+        failing: Routes.withBriefLog(
+            (request) => { failure.signal() },
+            emit
+        )
+
+        caught: Error.handle(
+            () => { failing(requestFor("/failure/")) },
+            (error) => { error }
+        )
+
+        A.check(caught === failure, "original Error preserved")
+        A.equal(
+            lines[1],
+            "HTTP GET /failure/ ERROR",
+            "failure logged"
+        )
+
+        unavailableLogger: Routes.withBriefLog(
+            (request) => {
+                A.response(200, Array(), A.utf8("ok"))
+            },
+            (line) => { Error().signal() }
+        )
+
+        A.equal(
+            unavailableLogger(requestFor("/")).status,
+            200,
+            "logging failure does not change response"
+        )
+    }],
+    ["complete dynamic APIs with fresh cached fixtures", () => {
+        service: fixtureService()
+        dispatch: fixtureDispatcher(service)
+
+        for(pair in liveRoutes) {
+            response: dispatch(requestFor(pair[1]))
+            A.equal(response.status, 200, pair[1])
+            node: Json.parseBytes(response.body, 1048576)
+            A.check(node != null, "JSON " + pair[1])
+            A.equal(
+                Json.stringField(node, "state"),
+                "fresh",
+                pair[1]
+            )
+            A.equal(
+                Json.integerField(node, "schemaVersion", 1, 1),
+                1,
+                "schema version"
+            )
+        }
+
+        page: dispatch(requestFor("/"))
+        A.equal(page.status, 200, "populated homepage")
+        A.check(
+            Text.contains(
+                Text.decodeUtf8(page.body),
+                "data-datetime="
+            ),
+            "activity dates retained"
+        )
+    }],
+    ["complete dynamic APIs with unavailable upstreams", () => {
+        service: fixtureService()
+        service.load = (key, generation) => {
+            Service.loadFailure("fixture-unavailable")
+        }
+
+        for(pair in liveRoutes) {
+            key: pair[0]
+            service.metadata.remove(key)
+            generation: service.metadata.nextGeneration(key)
+            result: service.runRefresh(key, generation)
+            A.check(!result.ok, "failed refresh " + key)
+        }
+
+        dispatch: fixtureDispatcher(service)
+
+        for(pair in liveRoutes) {
+            response: dispatch(requestFor(pair[1]))
+            A.equal(response.status, 503, pair[1])
+            node: Json.parseBytes(response.body, 1048576)
+            A.check(node != null, "unavailable JSON")
+            A.equal(
+                Json.stringField(node, "state"),
+                "unavailable",
+                pair[1]
+            )
+        }
+
+        page: dispatch(requestFor("/"))
+        A.equal(page.status, 200, "homepage without upstreams")
+    }],
+    ["service health and site records", () => {
+        capabilities: {
+            network: null
+            resolver: null
+            timing: null
+            clock: null
+            filesystem: null
+        }
+        service: Service.make(capabilities, null, (message) => { null })
+        initial: service.health()
+        A.check(!initial.ready, "initial readiness")
+        A.equal(initial.assets, 0, "initial assets")
+        A.check(initial.outbound == null, "initial outbound")
+        A.check(service.site() == null, "initial site")
+
+        preparedAssets: Map()
+        preparedAssets["/test"] = "asset"
+        service.prepared = {
+            assets: preparedAssets
+            shell: "shell"
+            content: "content"
+        }
+        service.ready = true
+
+        timing: {
+            monotonicNanoseconds: () => { 0 }
+        }
+        service.upstreams = Upstreams.makeCoordinator(
+            null, null, timing, null, null, (id) => { null }
+        )
+
+        health: service.health()
+        A.check(health.ready, "ready service")
+        A.equal(health.assets, 1, "prepared asset count")
+        A.equal(health.outbound.active, 0, "active exchanges")
+        A.equal(health.outbound.restUsed, 0, "REST usage")
+        A.equal(health.metadataEntries, 0, "metadata count")
+        A.equal(health.sourceEntries, 0, "source count")
+        A.equal(health.inFlight, 0, "in-flight count")
+
+        site: service.site()
+        A.equal(site.shell, "shell", "site shell")
+        A.equal(site.content, "content", "site content")
+    }],
+    ["health endpoint returns readiness", () => {
+        ready: false
+        worker: {
+            call: (operation) => {
+                A.equal(operation, "health", "health operation")
+                {
+                    ready: ready
+                }
+            }
+        }
+        starting: Routes.healthResponse(worker)
+        A.equal(starting.status, 503, "starting status")
+        A.equal(Text.decodeExact(starting.body), "starting\n", "starting body")
+
+        ready = true
+        response: Routes.healthResponse(worker)
+        A.equal(response.status, 200, "ready status")
+        A.equal(Text.decodeExact(response.body), "ready\n", "ready body")
+    }],
     ["historical registry dispositions", () => {
         A.equal(LegacyRoutes.lookup("/learn/examples/programs/hello-world/")[1], "protos/examples/hello-world.protos", "example mapping")
         A.equal(LegacyRoutes.lookup("/learn/guide/source-style/")[1], "docs/guide/SOURCE_STYLE.md", "source style")

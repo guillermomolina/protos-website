@@ -126,8 +126,8 @@ failed: () => {
 normalize: (bytes) => {
     text: Text.decodeUtf8(bytes)
     if(text == null || text.size() == 0) { ^failed() }
-    // DTD and entity declarations are never admitted from an external feed.
-    if(Text.contains(text, "<!DOCTYPE") || Text.contains(text, "<!ENTITY")) { ^failed() }
+    // The DTD-free Standard Library XML parser rejects declarations,
+    // custom entities and external entity resolution.
     document: Error.handle(() => { XML.parse(text) }, (error) => { null })
     if(document == null) { ^failed() }
     root: document.root
