@@ -264,11 +264,41 @@ class Harness:
         self.check(status == 404, "wrong family/path combination")
 
     # 8 historical dispositions
-    def historical(self, fixture_path):
+    def historical(self, fixture_path, dispositions=None):
         with open(fixture_path, encoding="utf-8") as stream:
             routes = json.load(stream)["routes"]
+        if dispositions is not None:
+            routes = [
+                route for route in routes
+                if route["disposition"] in dispositions
+            ]
+
+        publication = None
+        published_names = set()
+
+        if self.mode == "public" and any(
+            route["disposition"] == "published-api-module"
+            for route in routes
+        ):
+            status, _, body = self.request("GET", "/api/live/docs/d064")
+
+            if self.check(status == 200, "historical D064 available"):
+                envelope = json.loads(body)
+                publication = envelope["publication"]
+                published_names = {
+                    module["identity"]["name"]
+                    for module in envelope["document"]["modules"]
+                    if module["identity"]["kind"] == "std"
+                }
+
+                self.check(
+                    envelope["document"]["provenance"]["revision"]
+                    == publication["sourceRevision"],
+                    "historical D064 provenance"
+                )
+
         for route in routes:
-            status, headers, _ = self.request("GET", route["url"])
+            status, headers, body = self.request("GET", route["url"])
             disposition = route["disposition"]
             if self.mode == "fixture" and disposition in ("canonical-document", "family-index", "tutorial-index",
                                                            "published-api-module", "published-api-index"):
@@ -277,8 +307,25 @@ class Harness:
                 ok = status == 410
             elif disposition == "canonical-document":
                 ok = status == 308 and headers.get("location") == ORIGIN + "/docs/document/" + route["target"]
-            elif disposition in ("published-api-module",):
-                ok = status in (200, 404, 503)
+            elif disposition == "published-api-module":
+                ok = (
+                    route["expectedStatus"] == 200
+                    and status == 200
+                    and publication is not None
+                    and route["target"] in published_names
+                    and headers.get("content-type", "").startswith("text/html")
+                )
+
+                if ok:
+                    canonical = ORIGIN + route["url"]
+                    page = PageHead(body)
+
+                    ok = (
+                        page.canonicals == [canonical]
+                        and page.valid_social(canonical)
+                        and page.titles == [route["target"] + " — Protos API"]
+                        and publication["sourceRevision"].encode() in body
+                    )
             else:
                 ok = status == 200
             self.check(ok and status not in (301, 302), "historical %s -> %d" % (route["url"], status))

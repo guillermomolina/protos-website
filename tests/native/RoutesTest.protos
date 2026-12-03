@@ -12,6 +12,7 @@ Service: import("../../Site/Service.protos")
 Upstreams: import("../../Site/Upstreams.protos")
 F: import("./Fixtures.protos")
 Json: import("../../Site/Json.protos")
+D064: import("../../Site/D064.protos")
 Releases: import("../../Site/Releases.protos")
 Announcements: import("../../Site/Announcements.protos")
 ProjectStatus: import("../../Site/ProjectStatus.protos")
@@ -431,6 +432,101 @@ tests: [
         A.equal(response.status, 200, "ready status")
         A.equal(Text.decodeExact(response.body), "ready\n", "ready body")
     }],
+
+    ["historical published API modules render exact identities", () => {
+        fixture: F.d064()
+        document: Json.parseBytes(A.utf8("{\"modules\":[{\"identity\":{\"kind\":\"std\",\"name\":\"std:math/Integer\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/math/Integer.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpEndpoints\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpEndpoints.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:cli/CommandLine\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/cli/CommandLine.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/Latin1\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/Latin1.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpAddresses\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpAddresses.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/UTF16BE\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/UTF16BE.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/ProcessStreams\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/ProcessStreams.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Set\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Set.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/Files\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/Files.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Array\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Array.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/IdentitySet\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/IdentitySet.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:csv/CSV\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/csv/CSV.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:crypto/SHA256\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/crypto/SHA256.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:uri\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/uri.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}}],\"symbols\":[]}"), 2097152)
+        model: D064.model(fixture.lock, document)
+
+        worker: Routes.makeWorker(null)
+        worker.site = fixtureService().site()
+
+        available: true
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^null }
+            if(operation == "catalog") {
+                ^{ status: "unavailable" }
+            }
+            if(operation == "publishedApi") {
+                if(!available) { ^{ status: "unavailable" } }
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    model: model
+                    lock: fixture.lock
+                    state: "fresh"
+                }
+            }
+            Error { message: "Unexpected fixture operation" }.signal()
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+
+        pairs: Array(
+            Array("/reference/standard-library/api/math/integer/", "std:math/Integer"),
+            Array("/reference/standard-library/api/network/ipendpoints/", "std:network/IpEndpoints"),
+            Array("/reference/standard-library/api/cli/commandline/", "std:cli/CommandLine"),
+            Array("/reference/standard-library/api/text/latin1/", "std:text/Latin1"),
+            Array("/reference/standard-library/api/network/ipaddresses/", "std:network/IpAddresses"),
+            Array("/reference/standard-library/api/text/utf16be/", "std:text/UTF16BE"),
+            Array("/reference/standard-library/api/io/processstreams/", "std:io/ProcessStreams"),
+            Array("/reference/standard-library/api/collections/set/", "std:collections/Set"),
+            Array("/reference/standard-library/api/io/files/", "std:io/Files"),
+            Array("/reference/standard-library/api/collections/array/", "std:collections/Array"),
+            Array("/reference/standard-library/api/collections/identityset/", "std:collections/IdentitySet"),
+            Array("/reference/standard-library/api/csv/csv/", "std:csv/CSV"),
+            Array("/reference/standard-library/api/crypto/sha256/", "std:crypto/SHA256"),
+            Array("/reference/standard-library/api/uri/", "std:uri")
+        )
+
+        for(pair in pairs) {
+            path: pair[0]
+            identity: pair[1]
+
+            A.equal(LegacyRoutes.lookup(path)[1], identity, "exact registry identity")
+
+            module: D064.moduleNamed(model, identity)
+            A.check(module != null, "published module present")
+            A.equal(module.route, path, "historical canonical preserved")
+
+            response: dispatch(requestFor(path))
+            A.equal(response.status, 200, "historical page " + path)
+
+            rendered: Text.decodeExact(response.body)
+
+            A.check(Text.contains(rendered, identity), "published identity")
+            A.check(Text.contains(rendered, F.d064Revision), "publication provenance")
+
+            canonical: Html.render(Html.element("link", %{
+                "rel": "canonical"
+                "href": "https://www.protoslang.com" + path
+            }))
+
+            A.check(Text.contains(rendered, canonical), "exact canonical")
+        }
+
+        A.check(
+            D064.moduleNamed(model, "std:collections/array") == null,
+            "identity lookup remains exact"
+        )
+
+        A.equal(
+            dispatch(requestFor("/reference/standard-library/api/not-published/")).status,
+            404,
+            "unknown module in available publication"
+        )
+
+        available = false
+
+        for(pair in pairs) {
+            A.equal(
+                dispatch(requestFor(pair[0])).status,
+                503,
+                "unavailable publication is not a missing module"
+            )
+        }
+    }],
     ["historical registry dispositions", () => {
         A.equal(LegacyRoutes.lookup("/learn/examples/programs/hello-world/")[1], "protos/examples/hello-world.protos", "example mapping")
         A.equal(LegacyRoutes.lookup("/learn/guide/source-style/")[1], "docs/guide/SOURCE_STYLE.md", "source style")
@@ -439,7 +535,7 @@ tests: [
         A.equal(LegacyRoutes.lookup("/reference/standard-library/source/core/integer/")[1], "protos/lib/core/Integer.protos", "Integer is its own source")
         A.equal(LegacyRoutes.lookup("/reference/standard-library/source/math/")[0], "family-index", "family index")
         A.equal(LegacyRoutes.lookup("/learn/tutorials/10-actors/")[0], "tutorial-index", "tutorial group")
-        A.equal(LegacyRoutes.lookup("/reference/standard-library/api/cli/commandline/")[1], "std:cli/command_line", "API identity")
+        A.equal(LegacyRoutes.lookup("/reference/standard-library/api/cli/commandline/")[1], "std:cli/CommandLine", "API identity")
         A.equal(LegacyRoutes.lookup("/community/news/2026-09-13-perf006-complete/")[0], "retired", "article not redirected")
         A.check(LegacyRoutes.lookup("/reference/standard-library/source/core/uint128/") == null, "no heuristics")
         A.check(LegacyRoutes.lookup("/LEARN/guide/source-style/") == null, "no case folding")

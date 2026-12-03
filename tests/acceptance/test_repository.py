@@ -140,6 +140,30 @@ class HistoricalRoutes(unittest.TestCase):
             target = "null" if route["target"] is None else '"%s"' % route["target"]
             self.assertIn('"%s": ["%s", %s]' % (route["url"], route["disposition"], target), registry)
 
+
+    def test_published_api_historical_contract(self):
+        modules = [
+            route for route in self.routes
+            if route["disposition"] == "published-api-module"
+        ]
+
+        expected = {'/reference/standard-library/api/math/integer/': 'std:math/Integer', '/reference/standard-library/api/network/ipendpoints/': 'std:network/IpEndpoints', '/reference/standard-library/api/cli/commandline/': 'std:cli/CommandLine', '/reference/standard-library/api/text/latin1/': 'std:text/Latin1', '/reference/standard-library/api/network/ipaddresses/': 'std:network/IpAddresses', '/reference/standard-library/api/text/utf16be/': 'std:text/UTF16BE', '/reference/standard-library/api/io/processstreams/': 'std:io/ProcessStreams', '/reference/standard-library/api/collections/set/': 'std:collections/Set', '/reference/standard-library/api/io/files/': 'std:io/Files', '/reference/standard-library/api/collections/array/': 'std:collections/Array', '/reference/standard-library/api/collections/identityset/': 'std:collections/IdentitySet', '/reference/standard-library/api/csv/csv/': 'std:csv/CSV', '/reference/standard-library/api/crypto/sha256/': 'std:crypto/SHA256', '/reference/standard-library/api/uri/': 'std:uri'}
+
+        self.assertEqual(len(modules), 14)
+
+        self.assertEqual(
+            {route["url"]: route["target"] for route in modules},
+            expected
+        )
+
+        for route in modules:
+            self.assertEqual(route["expectedStatus"], 200)
+            self.assertEqual(
+                route["url"],
+                "/reference/standard-library/api/"
+                + route["target"][4:].lower() + "/"
+            )
+
     def test_retired_routes(self):
         retired = sorted(r["url"] for r in self.routes if r["disposition"] == "retired")
         self.assertEqual(len(retired), 9)
