@@ -331,58 +331,105 @@ class Harness:
             self.check(ok and status not in (301, 302), "historical %s -> %d" % (route["url"], status))
 
     # 9 robots and sitemaps
-    def seo(self, catalog):
+    def seo(self, catalog, fixture_path="tests/fixtures/historical-routes.json"):
         status, _, body = self.request("GET", "/robots.txt")
         self.check(status == 200 and b"Sitemap: https://www.protoslang.com/sitemap-index.xml" in body, "robots.txt")
-        status, _, body = self.request("GET", "/sitemap-index.xml")
-        self.check(status == 200 and b"/sitemap-0.xml" in body, "sitemap index")
-        status, _, body = self.request("GET", "/sitemap-0.xml")
+        ns = "http://www.sitemaps.org/schemas/sitemap/0.9"
+        api_prefix = "/reference/standard-library/api/"
+
+        def locations(path, root_name, child_name):
+            status, headers, body = self.request("GET", path)
+            if self.mode == "fixture" and root_name == "urlset":
+                self.check(status == 503, "controlled unavailable " + path)
+                return None
+            if not self.check(status == 200 and "xml" in headers.get("content-type", ""), "XML response " + path):
+                return None
+            root = ElementTree.fromstring(body)
+            self.check(root.tag == "{" + ns + "}" + root_name, "XML root " + path)
+            result = [node.text for node in root.findall("s:" + child_name + "/s:loc", {"s": ns})]
+            self.check(len(result) == len(set(result)), "no duplicate URLs " + path)
+            self.check(all(url and url.startswith(ORIGIN + "/") and not urlsplit(url).query
+                           and not urlsplit(url).fragment and not urlsplit(url).path.startswith("/api/")
+                           for url in result), "canonical public URLs " + path)
+            self.check(b"lastmod" not in body, "no invented lastmod " + path)
+            return set(result)
+
+        def exact(actual, expected, label):
+            if actual is None:
+                self.check(False, label + " unavailable")
+                return
+            for url in sorted(expected - actual):
+                print("MISSING " + label, url)
+            for url in sorted(actual - expected, key=str):
+                print("UNEXPECTED " + label, url)
+            self.check(actual == expected, "%s (%d/%d)" % (label, len(actual), len(expected)))
+
+        index = locations("/sitemap-index.xml", "sitemapindex", "sitemap")
+        exact(index, {ORIGIN + "/sitemap-0.xml", ORIGIN + "/sitemap-api.xml"}, "sitemap index exact coverage")
+        development = locations("/sitemap-0.xml", "urlset", "url")
+        published = locations("/sitemap-api.xml", "urlset", "url")
         if self.mode == "fixture":
-            self.check(status == 503, "dynamic sitemap unavailable, not empty success")
-        else:
-            self.check(status == 200 and b"/docs/document/" in body and b"lastmod" not in body,
-                       "sitemap-0 content")
-            if status == 200 and catalog is not None:
-                root = ElementTree.fromstring(body)
-                namespace = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-                locations = [
-                    node.text for node in root.findall("s:url/s:loc", namespace)
-                ]
+            return
 
-                expected = {
-                    ORIGIN + "/docs/document/" + entry["path"]
-                    for entry in catalog["catalog"]["entries"]
-                    if not entry["path"].endswith("/AGENTS.md")
-                    and entry["path"] != "spec/PROTOS_SPEC_CHANGELOG.md"
-                }
+        with open(fixture_path, encoding="utf-8") as stream:
+            historical = {route["url"]: route for route in json.load(stream)["routes"]}
+        self.check(catalog is not None, "catalog available for sitemap audit")
+        if catalog is not None:
+            entries = [entry for entry in catalog["catalog"]["entries"]
+                       if not entry["path"].endswith("/AGENTS.md")
+                       and entry["path"] != "spec/PROTOS_SPEC_CHANGELOG.md"]
+            directories = set()
 
-                actual = {
-                    url for url in locations
-                    if url.startswith(ORIGIN + "/docs/document/")
-                }
+            def add_directory(path, disposition, target):
+                record = historical.get(path)
+                if record is None or (record["disposition"] == disposition and record["target"] == target):
+                    directories.add(path)
 
-                self.check(
-                    all(
-                        url.startswith(ORIGIN + "/")
-                        and not urlsplit(url).path.startswith("/api/")
-                        for url in locations
-                    ),
-                    "sitemap contains only public page URLs"
-                )
+            for entry in entries:
+                parts = entry["path"].split("/")
+                if entry["family"] == "library":
+                    for length in range(3, len(parts)):
+                        add_directory("/reference/standard-library/source/" + "/".join(parts[2:length]) + "/",
+                                      "family-index", "/".join(parts[:length]))
+                if entry["family"] == "tutorials" and len(parts) > 3:
+                    add_directory("/learn/tutorials/" + parts[2] + "/", "tutorial-index", "/".join(parts[:3]))
+            fixed = set(FIXED_PAGES) | {"/docs/live/", "/reference/standard-library/source/"}
+            expected = {ORIGIN + path for path in fixed | directories} | {
+                ORIGIN + "/docs/document/" + entry["path"] for entry in entries}
+            exact(development, expected, "development sitemap exact coverage")
+            print("PUBLIC_DOCUMENTS=" + str(len(entries)))
+            print("PUBLIC_DIRECTORY_INDEXES=" + str(len(directories)))
 
-                self.check(len(locations) == len(set(locations)),
-                           "sitemap contains no duplicate URLs")
-
-                for url in sorted(expected - actual):
-                    print("MISSING SITEMAP " + url)
-
-                for url in sorted(actual - expected):
-                    print("UNEXPECTED SITEMAP " + url)
-
-                self.check(actual == expected,
-                           "sitemap exact document coverage (%d/%d)" %
-                           (len(actual), len(expected)))
-
+        status, _, body = self.request("GET", "/api/live/docs/d064")
+        if self.check(status == 200, "D064 available for sitemap audit"):
+            envelope = json.loads(body)
+            revision = envelope["publication"]["sourceRevision"]
+            self.check(envelope["document"]["provenance"]["revision"] == revision, "D064 sitemap publication provenance")
+            modules = {}
+            for module in envelope["document"]["modules"]:
+                identity = module["identity"]
+                name = identity["name"]
+                if identity["kind"] != "std" or not name.startswith("std:"):
+                    continue
+                logical = name[4:]
+                if not logical or logical == "core" or logical.startswith("core/"):
+                    continue
+                path = api_prefix + logical.lower() + "/"
+                self.check(path not in modules, "unique published route " + path)
+                modules[path] = name
+            exact(published, {ORIGIN + path for path in modules} | {ORIGIN + api_prefix}, "D064 sitemap exact coverage")
+            print("PUBLISHED_API_MODULES=" + str(len(modules)))
+            for path, identity in sorted(modules.items()):
+                status, headers, body = self.request("GET", path)
+                ok = status == 200 and headers.get("content-type", "").startswith("text/html")
+                if ok:
+                    page = PageHead(body)
+                    canonical = ORIGIN + path
+                    ok = (page.canonicals == [canonical] and page.valid_social(canonical)
+                          and page.titles == [identity + " — Protos API"] and revision.encode() in body)
+                self.check(ok, "published API " + path)
+        if development is not None and published is not None:
+            self.check(not development.intersection(published), "sitemap authorities are disjoint")
 
     # 10 status semantics
     def statuses(self):
@@ -434,7 +481,7 @@ def main(argv):
     catalog = harness.apis()
     harness.documents(catalog)
     harness.historical(args.historical)
-    harness.seo(catalog)
+    harness.seo(catalog, args.historical)
     harness.statuses()
     harness.concurrency(args.concurrency)
     if args.slow_client:

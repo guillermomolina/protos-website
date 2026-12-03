@@ -1,11 +1,15 @@
-// robots.txt plus XML sitemaps generated from one admitted catalog generation
-// plus the fixed public route registry. XML is produced exclusively through
-// the Standard Library XML encoder. No lastmod values are published.
+// Independent XML sitemaps for the admitted development catalog and
+// authenticated API publication, encoded by the Standard Library XML encoder.
+// No lastmod values are published.
 
 XML: import("std:xml/xml")
 Config: import("./Config.protos")
 Catalog: import("./Catalog.protos")
 Acc: import("./ArrayAccumulator.protos")
+Text: import("./Text.protos")
+LegacyRoutes: import("./LegacyRoutes.protos")
+
+apiIndexPath: "/reference/standard-library/api/"
 
 namespace: "http://www.sitemaps.org/schemas/sitemap/0.9"
 
@@ -52,19 +56,69 @@ robots: () => {
 
 index: () => {
     XML.encode(document("sitemapindex", Array(
-        element("sitemap", Array(location(Config.publicOrigin + "/sitemap-0.xml")), Array())
+        element("sitemap", Array(location(Config.publicOrigin + "/sitemap-0.xml")), Array()),
+        element("sitemap", Array(location(Config.publicOrigin + "/sitemap-api.xml")), Array())
     )))
+}
+
+// Only canonical directory routes with public documents are listed.
+addDirectory: (paths, seen, path, disposition, directory) => {
+    if(seen.containsKey(path)) { ^null }
+    historical: LegacyRoutes.lookup(path)
+    if(historical != null) {
+        if(historical[0] != disposition || historical[1] != directory) { ^null }
+    }
+    seen[path] = true
+    Acc.append(paths, path)
+}
+
+directoryPaths: (catalog) => {
+    paths: Acc.create()
+    seen: Map()
+    for(entry in catalog.entries) {
+        if(Catalog.isPublicNavigation(entry)) {
+            segments: Text.split(entry.path, "/")
+            if(entry.family == "library") {
+                directory: "protos/lib"
+                route: "/reference/standard-library/source/"
+                index: 2
+                while(index < segments.size() - 1) {
+                    directory = directory + "/" + segments[index]
+                    route = route + segments[index] + "/"
+                    addDirectory(paths, seen, route, "family-index", directory)
+                    index = index + 1
+                }
+            }
+            if(entry.family == "tutorials" && segments.size() > 3) {
+                addDirectory(paths, seen, "/learn/tutorials/" + segments[2] + "/",
+                    "tutorial-index", "protos/tutorials/" + segments[2])
+            }
+        }
+    }
+    Acc.finish(paths)
+}
+
+urlEntry: (path) => {
+    element("url", Array(location(Config.publicOrigin + path)), Array())
 }
 
 urls: (fixedPaths, catalog) => {
     entries: Acc.create()
     fixedPaths.each((path) => {
-        Acc.append(entries, element("url", Array(location(Config.publicOrigin + path)), Array()))
+        if(path != apiIndexPath) { Acc.append(entries, urlEntry(path)) }
     })
     catalog.entries.each((entry) => {
         if(Catalog.isPublicNavigation(entry)) {
-            Acc.append(entries, element("url", Array(location(Config.publicOrigin + "/docs/document/" + entry.path)), Array()))
+            Acc.append(entries, urlEntry("/docs/document/" + entry.path))
         }
     })
+    directoryPaths(catalog).each((path) => { Acc.append(entries, urlEntry(path)) })
+    XML.encode(document("urlset", Acc.finish(entries)))
+}
+
+apiUrls: (model) => {
+    entries: Acc.create()
+    Acc.append(entries, urlEntry(apiIndexPath))
+    model.modules.each((module) => { Acc.append(entries, urlEntry(module.route)) })
     XML.encode(document("urlset", Acc.finish(entries)))
 }

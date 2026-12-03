@@ -13,6 +13,7 @@ Upstreams: import("../../Site/Upstreams.protos")
 F: import("./Fixtures.protos")
 Json: import("../../Site/Json.protos")
 D064: import("../../Site/D064.protos")
+Pages: import("../../Site/Pages.protos")
 Releases: import("../../Site/Releases.protos")
 Announcements: import("../../Site/Announcements.protos")
 ProjectStatus: import("../../Site/ProjectStatus.protos")
@@ -560,6 +561,99 @@ tests: [
         A.check(!Text.contains(urls, "AGENTS.md"), "contributor instructions excluded")
         A.check(!Text.contains(urls, "/api/"), "no API URLs")
         A.check(!Text.contains(urls, "lastmod"), "no fabricated lastmod")
+    }],
+    ["sitemap directory coverage and historical redirects", () => {
+        catalog: {
+            revision: F.revision
+            treeSha: F.treeSha
+            entries: Array(
+                { family: "library"; path: "protos/lib/math/integer/module.protos" },
+                { family: "library"; path: "protos/lib/core/network/TcpConnection.protos" },
+                { family: "library"; path: "protos/lib/core/network/TcpListener.protos" },
+                { family: "library"; path: "protos/lib/http/client/module.protos" },
+                { family: "library"; path: "protos/lib/only/AGENTS.md" },
+                { family: "tutorials"; path: "protos/tutorials/04-control-flow/README.md" },
+                { family: "tutorials"; path: "protos/tutorials/17-source-analysis/example.protos" }
+            )
+        }
+        paths: Sitemap.directoryPaths(catalog)
+        expected: Array(
+            "/reference/standard-library/source/math/",
+            "/reference/standard-library/source/core/",
+            "/reference/standard-library/source/http/",
+            "/reference/standard-library/source/http/client/",
+            "/learn/tutorials/04-control-flow/",
+            "/learn/tutorials/17-source-analysis/"
+        )
+        A.equal(paths.size(), expected.size(), "exact directory count")
+        for(path in expected) {
+            A.check(Arrays.contains(paths, path), "missing directory " + path)
+        }
+        urls: Sitemap.urls(Array("/", "/reference/standard-library/api/"), catalog)
+        A.check(!Text.contains(urls, "/source/math/integer/"), "no historical redirect")
+        A.check(!Text.contains(urls, "/source/core/network/"), "no shadowed directory")
+        A.check(!Text.contains(urls, "/source/only/"), "no empty public index")
+        A.check(!Text.contains(urls, "AGENTS.md"), "no contributor instructions")
+        A.check(!Text.contains(urls, "/standard-library/api/"), "independent API sitemap")
+        emptyPage: Pages.directoryIndex(catalog, "fresh", "Only", "Only instructions",
+            "/reference/standard-library/source/only/", "protos/lib/only")
+        A.check(!emptyPage.indexable, "empty public directory not indexable")
+    }],
+    ["independent sitemap authorities and availability", () => {
+        fixture: F.d064()
+        model: D064.model(fixture.lock, Json.parseBytes(fixture.document, 2097152))
+        catalogAvailable: true
+        publicationAvailable: true
+        worker: Routes.makeWorker(null)
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^null }
+            if(operation == "catalog") {
+                if(!catalogAvailable) { ^{ status: "unavailable" } }
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    state: "fresh"
+                    snapshot: null
+                    catalog: {
+                        revision: F.revision
+                        entries: Array({ family: "spec"; path: "spec/A.md" })
+                    }
+                }
+            }
+            if(operation == "publishedApi") {
+                if(!publicationAvailable) { ^{ status: "unavailable" } }
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    model: model
+                    lock: fixture.lock
+                    state: "fresh"
+                }
+            }
+            Error { message: "Unexpected sitemap operation" }.signal()
+        }
+        dispatch: Routes.makeDispatcher(worker)
+        index: dispatch(requestFor("/sitemap-index.xml"))
+        A.equal(index.status, 200, "sitemap index")
+        indexBody: Text.decodeExact(index.body)
+        A.check(Text.contains(indexBody, "/sitemap-0.xml"), "development sitemap")
+        A.check(Text.contains(indexBody, "/sitemap-api.xml"), "publication sitemap")
+        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 200, "development available")
+        publication: dispatch(requestFor("/sitemap-api.xml"))
+        A.equal(publication.status, 200, "publication available")
+        apiBody: Text.decodeExact(publication.body)
+        A.check(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/</loc>"), "API index")
+        A.check(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/uri/</loc>"), "published module")
+        A.check(!Text.contains(apiBody, "/docs/document/"), "no development sources")
+        publicationAvailable = false
+        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 200, "catalog independent")
+        A.equal(dispatch(requestFor("/sitemap-api.xml")).status, 503, "publication unavailable")
+        publicationAvailable = true
+        catalogAvailable = false
+        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 503, "catalog unavailable")
+        A.equal(dispatch(requestFor("/sitemap-api.xml")).status, 200, "publication independent")
+        publicationAvailable = false
+        A.equal(dispatch(requestFor("/sitemap-index.xml")).status, 200, "index independent")
     }],
     ["route registry", () => {
         A.check(Arrays.contains(Routes.fixedPublicPaths, "/reference/language/changelog/protos-spec-changelog-01300-01399/"), "changelog routes")

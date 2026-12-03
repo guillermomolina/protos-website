@@ -487,7 +487,7 @@ directoryIndex: (catalog, state, title, description, path, directory) => {
         Html.p(description),
         catalogIdentity(catalog, state, entries.size()),
         entryList(entries))
-    docPage(title + " — Protos", description, path, true, path, article, Array())
+    docPage(title + " — Protos", description, path, entries.size() > 0, path, article, Array())
 }
 
 sourceIndex: (catalog, state) => {

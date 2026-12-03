@@ -76,7 +76,9 @@ fixedPublicPaths: [
 ]
 
 // Fixed routes handled by the Router (sitemap routes are not pages).
-routedPaths: Arrays.concat(fixedPublicPaths, Array("/robots.txt", "/sitemap-index.xml", "/sitemap-0.xml"))
+routedPaths: Arrays.concat(fixedPublicPaths, Array(
+    "/robots.txt", "/sitemap-index.xml", "/sitemap-0.xml", "/sitemap-api.xml"
+))
 
 apiPaths: [
     "/api/live/release",
@@ -450,6 +452,14 @@ sitemapPage: (worker, request) => {
     textResponse(request, Http.contentTypes["xml"], Sitemap.urls(fixedPublicPaths, worker.catalog))
 }
 
+apiSitemapPage: (worker, request) => {
+    reply: worker.refreshD064()
+    if(reply == null) {
+        ^Http.response(503, Http.contentTypes["text"], "no-store", Encoding.UTF8.encode("Sitemap temporarily unavailable\n"), Array(retryAfter))
+    }
+    textResponse(request, Http.contentTypes["xml"], Sitemap.apiUrls(worker.d064Model))
+}
+
 apiIndexPage: (worker, request) => {
     reply: worker.refreshD064()
     if(reply == null) { ^errorPage(worker, request, 503, apiPrefix) }
@@ -505,6 +515,7 @@ fixedRouter: (worker) => {
     route("/robots.txt", (request, matched) => { textResponse(request, Http.contentTypes["text"], Sitemap.robots()) })
     route("/sitemap-index.xml", (request, matched) => { textResponse(request, Http.contentTypes["xml"], Sitemap.index()) })
     route("/sitemap-0.xml", (request, matched) => { sitemapPage(worker, request) })
+    route("/sitemap-api.xml", (request, matched) => { apiSitemapPage(worker, request) })
     Router.compile(Acc.finish(specs))
 }
 
