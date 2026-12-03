@@ -272,7 +272,7 @@ make: (capabilities, handlerRef, output) => {
         runRefresh: (key, generation) => {
             refreshStarted: if(this.briefLog &&
                 Arrays.contains(
-                    Array("release", "news", "issues", "actions"),
+                    Array("release", "news", "issues", "actions", "catalog", "d064"),
                     key
                 )) { this.now() } else { null }
 
@@ -327,9 +327,11 @@ make: (capabilities, handlerRef, output) => {
         }
 
         loadCatalog: () => {
+            started: if(this.briefLog) { this.now() } else { null }
             commit: this.githubGet(Catalog.commitEndpoint, Config.catalog.maxCommitResponseBytes)
+            this.reportFetch("catalog-commit", started, commit)
             if(!commit.ok || commit.status != 200) { ^loadFailure("commit-unavailable") }
-            snapshot: Catalog.normalizeCommit(Json.parseBytes(commit.body, Config.catalog.maxCommitResponseBytes))
+            snapshot: Catalog.normalizeCommitAsync(commit.body, Config.catalog.maxCommitResponseBytes).value()
             if(snapshot == null) { ^loadFailure("commit-identity") }
             previous: this.metadata.lookup("catalog", this.now()).entry
             if(previous != null && previous.payload.snapshot.treeSha == snapshot.treeSha) {
@@ -352,9 +354,11 @@ make: (capabilities, handlerRef, output) => {
                     }
                 }
             }
+            treeStarted: if(this.briefLog) { this.now() } else { null }
             tree: this.githubGet(Catalog.treeEndpoint(snapshot.treeSha), Config.catalog.maxTreeResponseBytes)
+            this.reportFetch("catalog-tree", treeStarted, tree)
             if(!tree.ok || tree.status != 200) { ^loadFailure("tree-unavailable") }
-            admitted: Catalog.admitTree(snapshot, tree.body)
+            admitted: Catalog.admitTreeAsync(snapshot, tree.body).value()
             if(!admitted.ok) { ^loadFailure(admitted.reason) }
             {
                 ok: true
@@ -380,15 +384,34 @@ make: (capabilities, handlerRef, output) => {
             }
         }
 
+        reportFetch: (key, started, response) => {
+            if(started == null) { ^null }
+
+            elapsed: (this.now() - started).div(1000000)
+            outcome: if(response.ok) {
+                Text.decimal(response.status) + " " +
+                Text.decimal(response.body.size()) + "B"
+            } else {
+                response.reason
+            }
+
+            this.report(
+                "FETCH " + key + " " + outcome + " " +
+                Text.decimal(elapsed) + "ms"
+            )
+        }
+
         loadRelease: () => {
+            started: if(this.briefLog) { this.now() } else { null }
             response: this.githubGet(Releases.endpoint, Config.responseBytes.release)
+            this.reportFetch("release", started, response)
             if(!response.ok) {
                 ^loadFailure("release-" + response.reason)
             }
             if(response.status != 200) {
                 ^loadFailure("release-http-" + Text.decimal(response.status))
             }
-            release: Releases.normalize(Json.parseBytes(response.body, Config.responseBytes.release))
+            release: Releases.normalizeAsync(response.body, Config.responseBytes.release).value()
             if(release == null) { ^loadFailure("release-invalid") }
             {
                 ok: true
@@ -399,14 +422,16 @@ make: (capabilities, handlerRef, output) => {
         }
 
         loadNews: () => {
+            started: if(this.briefLog) { this.now() } else { null }
             response: this.upstreams.get(Announcements.feedUrl, Array(Http.header("Accept", "application/atom+xml")), Config.responseBytes.announcements)
+            this.reportFetch("news", started, response)
             if(!response.ok) {
                 ^loadFailure("news-" + response.reason)
             }
             if(response.status != 200) {
                 ^loadFailure("news-http-" + Text.decimal(response.status))
             }
-            normalized: Announcements.normalize(response.body)
+            normalized: Announcements.normalizeAsync(response.body).value()
             if(!normalized.ok) { ^loadFailure("news-invalid") }
             {
                 ok: true
@@ -417,15 +442,18 @@ make: (capabilities, handlerRef, output) => {
         }
 
         loadStatus: (kind, url) => {
+            started: if(this.briefLog) { this.now() } else { null }
             response: this.githubGet(url, Config.responseBytes.projectStatus)
+            this.reportFetch(kind, started, response)
             if(!response.ok) {
                 ^loadFailure(kind + "-" + response.reason)
             }
             if(response.status != 200) {
                 ^loadFailure(kind + "-http-" + Text.decimal(response.status))
             }
-            node: Json.parseBytes(response.body, Config.responseBytes.projectStatus)
-            normalized: if(kind == "issues") { ProjectStatus.normalizeIssues(node) } else { ProjectStatus.normalizeRuns(node) }
+            normalized: ProjectStatus.normalizeAsync(
+                kind, response.body, Config.responseBytes.projectStatus
+            ).value()
             if(!normalized.ok) { ^loadFailure(kind + "-invalid") }
             {
                 ok: true
@@ -440,7 +468,7 @@ make: (capabilities, handlerRef, output) => {
             get: (url, headers, maximum) => { upstreams.get(url, headers, maximum) }
             indexResponse: upstreams.get(D064.indexUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Index)
             if(!indexResponse.ok || indexResponse.status != 200) { ^loadFailure("index-unavailable") }
-            index: D064.admitIndex(indexResponse.body)
+            index: D064.admitIndexAsync(indexResponse.body).value()
             if(!index.ok) { ^loadFailure(index.reason) }
             previous: this.metadata.lookup("d064", this.now()).entry
             if(previous != null && previous.payload.lock.d064ManifestDigest == index.active.d064ManifestDigest) {
@@ -459,7 +487,7 @@ make: (capabilities, handlerRef, output) => {
                 cost: fetched.bytes.size() * 3
                 payload: {
                     lock: index.active
-                    model: D064.model(index.active, fetched.root)
+                    model: fetched.model
                     root: fetched.root
                 }
             }

@@ -66,6 +66,46 @@ tests: [
         A.check(!Text.endsWith("ab", "zab"), "suffix longer than source")
         A.check(Text.endsWith("abc", "bc"), "suffix")
     }],
+    ["text: single pass slice preserves every scalar boundary", () => {
+        source: bom + "Aé漢" + emoji + replacementChar + "\r\n"
+
+        for(start in Array(0, 1, 2, 3, 4, 5, 6, 7, 8)) {
+            end: start
+
+            while(end <= source.size()) {
+                expected: ""
+                index: start
+
+                while(index < end) {
+                    expected = expected + source[index]
+                    index = index + 1
+                }
+
+                A.equal(
+                    Text.slice(source, start, end),
+                    expected,
+                    "exact scalar range"
+                )
+
+                end = end + 1
+            }
+        }
+
+        A.check(
+            A.signals(() => { Text.slice(source, 0 - 1, 1) }),
+            "negative start"
+        )
+        A.check(
+            A.signals(() => { Text.slice(source, 2, 1) }),
+            "inverted range"
+        )
+        A.check(
+            A.signals(() => {
+                Text.slice(source, 0, source.size() + 1)
+            }),
+            "end outside source"
+        )
+    }],
     ["text: split, join, replace and trimming", () => {
         fields: Text.split(",a,,b,", ",")
         A.equal(fields.size(), 5, "empty leading, interior and trailing fields")

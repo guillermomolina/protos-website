@@ -124,6 +124,76 @@ tests: [
         A.equal(meta.description, "D", "description")
         A.check(!Text.contains(meta.body, "title:"), "body separated")
     }],
+    ["large front matter preserves the complete body", () => {
+        body: "\n# Año próximo\n\n" +
+            Text.repeat("a", 147000) +
+            "\u{feff}é漢\u{1f600}\r\n"
+
+        source: "---\ntitle: \"Título\"\ndescription: Descripción\n---\n" + body
+
+        meta: Markdown.frontMatter(source)
+
+        A.equal(meta.title, "Título", "Unicode title")
+        A.equal(meta.description, "Descripción", "Unicode description")
+        A.equal(meta.body, body, "complete body preserved")
+    }],
+    ["Unicode heading links preserve original identities", () => {
+        source: lines(
+            "## Intro",
+            "## Año próximo",
+            "## ¿Qué?",
+            "## Año próximo",
+            "### \u{1f600}"
+        )
+
+        ctx: Markdown.makeContext(
+            "spec/AGENTS.md", catalog.revision, catalog
+        )
+
+        rendered: Markdown.render(source, ctx)
+        article: Html.render(rendered.node)
+        toc: Html.render(Render.toc(rendered.headings))
+
+        A.check(
+            has(article, "id=\"año-próximo\""),
+            "Unicode id preserved"
+        )
+
+        A.check(
+            has(article, "id=\"año-próximo-1\""),
+            "duplicate Unicode id preserved"
+        )
+
+        A.check(
+            has(toc, "href=\"#intro\""),
+            "ASCII fragment unchanged"
+        )
+
+        A.check(
+            has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo\""),
+            "Unicode fragment encoded"
+        )
+
+        A.check(
+            has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo-1\""),
+            "duplicate Unicode fragment encoded"
+        )
+
+        A.check(
+            has(toc, "href=\"#%C2%BFqu%C3%A9\""),
+            "Unicode punctuation encoded"
+        )
+
+        A.check(
+            has(toc, "href=\"#%F0%9F%98%80\""),
+            "supplementary scalar encoded"
+        )
+
+        A.check(
+            !has(toc, "href=\"#año"),
+            "no literal Unicode URI"
+        )
+    }],
     ["complete-page bound and shell boundary", () => {
         shell: {
             headStart: "<!doctype html><html><head>"

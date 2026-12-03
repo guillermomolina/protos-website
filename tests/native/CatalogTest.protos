@@ -9,6 +9,7 @@ Json: import("../../Site/Json.protos")
 Catalog: import("../../Site/Catalog.protos")
 Documents: import("../../Site/Documents.protos")
 Config: import("../../Site/Config.protos")
+Service: import("../../Site/Service.protos")
 
 snapshot: Catalog.normalizeCommit(Json.parseBytes(F.commit, 1048576))
 
@@ -31,6 +32,103 @@ many: (count, prefix) => {
 }
 
 tests: [
+    ["parallel catalog admission preserves identity and content", () => {
+        actualSnapshot: Catalog.normalizeCommitAsync(
+            F.commit, Config.catalog.maxCommitResponseBytes
+        ).value()
+
+        A.equal(actualSnapshot.revision, F.revision, "revision")
+        A.equal(actualSnapshot.treeSha, F.treeSha, "tree identity")
+
+        actual: Catalog.admitTreeAsync(actualSnapshot, F.tree).value()
+        expected: Catalog.admitTree(snapshot, F.tree)
+
+        A.check(actual.ok, "parallel tree admitted")
+        A.equal(
+            Text.decodeExact(Catalog.catalogEnvelope(
+                "fresh", actualSnapshot, actual.catalog
+            )),
+            Text.decodeExact(Catalog.catalogEnvelope(
+                "fresh", snapshot, expected.catalog
+            )),
+            "complete catalog representation"
+        )
+
+        A.equal(
+            actual.catalog.entries[0].relative,
+            expected.catalog.entries[0].relative,
+            "internal relative path preserved"
+        )
+
+        A.check(
+            Catalog.normalizeCommitAsync(A.utf8("{}"), 1024).value() == null,
+            "invalid commit refused"
+        )
+
+        items: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1))
+
+        A.equal(
+            Catalog.admitTreeAsync(
+                actualSnapshot, tree(F.treeSha, true, items)
+            ).value().reason,
+            "tree-truncated", "truncation refused"
+        )
+
+        A.equal(
+            Catalog.admitTreeAsync(
+                actualSnapshot, tree(A.repeat("9", 40), false, items)
+            ).value().reason,
+            "tree-identity", "wrong tree refused"
+        )
+
+        duplicate: Array(items[0], items[0])
+        A.equal(
+            Catalog.admitTreeAsync(
+                actualSnapshot, tree(F.treeSha, false, duplicate)
+            ).value().reason,
+            "tree-duplicate", "duplicate refused"
+        )
+    }],
+    ["catalog loader retains cached tree identity", () => {
+        calls: 0
+
+        capabilities: {
+            network: null
+            resolver: null
+            timing: { monotonicNanoseconds: () => { 0 } }
+            clock: null
+            filesystem: null
+        }
+
+        service: Service.make(capabilities, null, (line) => { null })
+
+        service.upstreams = {
+            get: (url, headers, maximum) => {
+                calls = calls + 1
+                if(url == Catalog.commitEndpoint) {
+                    ^A.got(200, Array(), F.commit)
+                }
+                A.equal(url, Catalog.treeEndpoint(F.treeSha), "exact tree")
+                A.got(200, Array(), F.tree)
+            }
+        }
+
+        generation: service.metadata.nextGeneration("catalog")
+        first: service.runRefresh("catalog", generation)
+
+        A.check(first.ok, "actual catalog loader completed")
+        A.equal(first.identity, F.revision, "cache identity")
+        A.equal(first.cost, F.tree.size(), "cache accounting")
+        A.equal(calls, 2, "commit and tree requests")
+
+        second: service.loadCatalog()
+
+        A.check(second.ok, "unchanged tree reused")
+        A.equal(second.cost, first.cost, "cached cost")
+        A.equal(calls, 3, "only commit requested again")
+        A.equal(second.payload.catalog.revision, F.revision, "revision retained")
+        A.equal(second.payload.catalog.entries.size(), 2, "entries retained")
+    }],
     ["commit fixture normalization", () => {
         A.check(snapshot != null, "snapshot")
         A.equal(snapshot.treeSha, F.treeSha, "tree identity")

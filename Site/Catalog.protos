@@ -187,6 +187,24 @@ admitTree: (snapshot, bodyBytes) => {
     }
 }
 
+// Keep external document admission outside the I/O domain.
+normalizeCommitAsync: (bytes, maximum) => {
+    work: (payload, limit) => {
+        Local: import("./Catalog.protos")
+        LocalJson: import("./Json.protos")
+        Local.normalizeCommit(LocalJson.parseBytes(payload, limit))
+    }
+    work.parallel(bytes, maximum)
+}
+
+admitTreeAsync: (snapshot, bytes) => {
+    work: (identity, payload) => {
+        Local: import("./Catalog.protos")
+        Local.admitTree(identity, payload)
+    }
+    work.parallel(snapshot, bytes)
+}
+
 entryFor: (catalog, path) => {
     found: null
     count: 0

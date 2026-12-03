@@ -162,6 +162,17 @@ normalize: (bytes) => {
     }
 }
 
+// Isolate CPU-intensive parsing from the RootActor's I/O turns.
+// The projected Closure receives only Bytes and imports its own
+// local SOURCE context. No caller captures or capabilities cross.
+normalizeAsync: (bytes) => {
+    work: (payload) => {
+        local: import("./Announcements.protos")
+        local.normalize(payload)
+    }
+    work.parallel(bytes)
+}
+
 envelope: (state, entries) => {
     nodes: Arrays.map(entries, (entry) => {
         Json.obj(Array(

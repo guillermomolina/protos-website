@@ -143,6 +143,22 @@ normalizeRuns: (node) => {
     }
 }
 
+// Only ordinary input values cross the parallel boundary.
+normalizeAsync: (kind, bytes, maximum) => {
+    work: (category, payload, limit) => {
+        Local: import("./ProjectStatus.protos")
+        LocalJson: import("./Json.protos")
+        node: LocalJson.parseBytes(payload, limit)
+
+        if(category == "issues") {
+            Local.normalizeIssues(node)
+        } else {
+            Local.normalizeRuns(node)
+        }
+    }
+    work.parallel(kind, bytes, maximum)
+}
+
 entryNode: (kind, entry) => {
     if(kind == "issues") {
         ^Json.obj(Array(

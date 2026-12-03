@@ -1,6 +1,8 @@
 // Historical registry, sitemap and route registry tests
 
 Arrays: import("std:collections/array")
+Html: import("std:html")
+Render: import("../../Site/Render.protos")
 A: import("./Assert.protos")
 Text: import("../../Site/Text.protos")
 LegacyRoutes: import("../../Site/LegacyRoutes.protos")
@@ -119,6 +121,88 @@ requestFor: (path) => {
 }
 
 tests: [
+    ["complete structured social metadata", () => {
+        shell: {
+            headStart: "<!doctype html><html><head>"
+            headEnd: "</head>"
+            bodyStart: "<body>"
+            bodyEnd: "</body></html>"
+        }
+
+        title: "Protos & \"examples\""
+        description: "Text <script> & \"quoted\""
+        canonical: "https://www.protoslang.com/learn/"
+        image: "https://www.protoslang.com/icon-512x512.png"
+
+        model: {
+            title: title
+            description: description
+            canonicalPath: "/learn/"
+            indexable: true
+            body: Html.element("p", "Body")
+        }
+
+        result: Render.page(shell, model)
+        A.check(result.ok, "complete page admitted")
+
+        rendered: Text.decodeExact(result.bytes)
+
+        expected: Array(
+            Array("property", "og:type", "website"),
+            Array("property", "og:site_name", "Protos"),
+            Array("property", "og:title", title),
+            Array("property", "og:description", description),
+            Array("property", "og:url", canonical),
+            Array("property", "og:image", image),
+            Array("property", "og:image:alt", "Protos programming language"),
+            Array("property", "og:image:width", "512"),
+            Array("property", "og:image:height", "512"),
+            Array("name", "twitter:card", "summary"),
+            Array("name", "twitter:title", title),
+            Array("name", "twitter:description", description),
+            Array("name", "twitter:image", image),
+            Array("name", "twitter:image:alt", "Protos programming language")
+        )
+
+        for(pair in expected) {
+            attributes: Map()
+            attributes[pair[0]] = pair[1]
+            attributes["content"] = pair[2]
+
+            expectedHtml: Html.render(
+                Html.element("meta", attributes)
+            )
+
+            A.check(
+                Text.contains(rendered, expectedHtml),
+                "metadata " + pair[1]
+            )
+        }
+
+        A.check(
+            !Text.contains(rendered, "<script>"),
+            "metadata cannot inject markup"
+        )
+
+        robots: Html.render(Html.element("meta", %{
+            "name": "robots"
+            "content": "noindex"
+        }))
+
+        A.check(
+            !Text.contains(rendered, robots),
+            "indexable page"
+        )
+
+        model.indexable = false
+
+        excluded: Render.page(shell, model)
+        A.check(excluded.ok, "non-indexable page admitted")
+        A.check(
+            Text.contains(Text.decodeExact(excluded.bytes), robots),
+            "noindex retained"
+        )
+    }],
     ["homepage schedules all feeds before awaiting", () => {
         scheduled: Array()
         observed: Array()

@@ -8,6 +8,7 @@ Text: import("../../Site/Text.protos")
 Http: import("../../Site/Http.protos")
 Json: import("../../Site/Json.protos")
 D064: import("../../Site/D064.protos")
+Service: import("../../Site/Service.protos")
 
 other: A.repeat("2", 40)
 tokenBody: A.utf8("{\"token\":\"abcdefghijklmnopqrstuvwxyz\"}")
@@ -16,6 +17,112 @@ cdn: "https://pkg-containers.githubusercontent.com/ghcr1/blobs/sha256-x"
 lockWith: (manifest) => { F.lockFor(manifest, F.d064().contentHex) }
 
 tests: [
+    ["parallel publication admission preserves authentication and model", () => {
+        f: F.d064()
+        index: D064.admitIndexAsync(
+            F.d064Index(F.d064Revision, Array(f.lock))
+        ).value()
+
+        A.check(index.ok, "index admitted")
+        A.equal(
+            index.active.d064ManifestDigest,
+            f.lock.d064ManifestDigest,
+            "manifest identity retained"
+        )
+
+        admission: D064.admitManifest(index.active, f.manifest).admission
+
+        result: D064.admitPublicationAsync(
+            admission, f.document
+        ).value()
+
+        A.check(result.ok, "publication admitted")
+        A.equal(result.model.revision, F.d064Revision, "independent revision")
+
+        expected: D064.admitDocument(admission, f.document)
+
+        A.equal(
+            Text.decodeExact(D064.envelope("fresh", f.lock, result.root)),
+            Text.decodeExact(D064.envelope("fresh", f.lock, expected.root)),
+            "authenticated document retained"
+        )
+
+        uri: D064.moduleNamed(result.model, "std:uri")
+        A.check(uri != null, "module retained")
+        A.equal(uri.symbols[0].callable.parameters[0], "reference", "callable facts")
+
+        A.equal(
+            D064.admitPublicationAsync(
+                admission, F.d064Document(other)
+            ).value().reason,
+            "document-digest",
+            "wrong content rejected before model construction"
+        )
+
+        A.equal(
+            D064.admitIndexAsync(
+                F.d064Index(other, Array(f.lock))
+            ).value().reason,
+            "active-not-published",
+            "invalid active revision"
+        )
+    }],
+    ["publication loader retains authenticated cached model", () => {
+        f: F.d064()
+        calls: 0
+
+        capabilities: {
+            network: null
+            resolver: null
+            timing: { monotonicNanoseconds: () => { 0 } }
+            clock: null
+            filesystem: null
+        }
+
+        service: Service.make(capabilities, null, (line) => { null })
+
+        service.upstreams = {
+            get: (url, headers, maximum) => {
+                calls = calls + 1
+
+                if(url == D064.indexUrl) {
+                    ^A.got(200, Array(), F.d064Index(
+                        F.d064Revision, Array(f.lock)
+                    ))
+                }
+                if(url == D064.tokenUrl) {
+                    ^A.got(200, Array(), tokenBody)
+                }
+                if(url == D064.manifestUrl(f.lock)) {
+                    ^A.got(200, Array(), f.manifest)
+                }
+                A.equal(
+                    url,
+                    D064.registry + "/blobs/sha256:" + f.contentHex,
+                    "exact authenticated layer"
+                )
+                A.got(200, Array(), f.document)
+            }
+        }
+
+        generation: service.metadata.nextGeneration("d064")
+        first: service.runRefresh("d064", generation)
+
+        A.check(first.ok, "actual publication loader completed")
+        A.equal(first.identity, f.lock.d064ManifestDigest, "cache identity")
+        A.equal(first.cost, f.document.size() * 3, "cache accounting")
+        A.equal(calls, 4, "index token manifest document")
+
+        second: service.loadD064()
+
+        A.check(second.ok, "authenticated publication reused")
+        A.equal(calls, 5, "only index requested again")
+        A.equal(second.payload.model.revision, F.d064Revision, "publication revision")
+        A.check(
+            D064.moduleNamed(second.payload.model, "std:uri") != null,
+            "cached model retained"
+        )
+    }],
     ["publication index admission", () => {
         f: F.d064()
         A.check(D064.admitIndex(F.d064Index(F.d064Revision, Array(f.lock))).ok, "valid index")
@@ -82,6 +189,7 @@ tests: [
         if(!result.ok) {
             Error { message: "publication fetch failed: " + result.reason }.signal()
         }
+        A.equal(result.model.revision, F.d064Revision, "authenticated model")
         last: calls[count]
         A.equal(last[0], cdn, "CDN requested")
         A.check(Http.headerValue(last[1], "Authorization") == null, "no bearer to CDN")

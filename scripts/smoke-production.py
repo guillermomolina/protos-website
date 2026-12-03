@@ -27,6 +27,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 import http.client
+from html.parser import HTMLParser
+from xml.etree import ElementTree
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 ORIGIN = "https://www.protoslang.com"
@@ -41,9 +43,82 @@ FIXED_PAGES = ["/", "/learn/", "/learn/getting-started/", "/learn/guide/", "/lea
 ASSETS = {"/favicon.ico": "image/x-icon", "/apple-touch-icon.png": "image/png",
           "/site.webmanifest": "application/manifest+json", "/assets/site.css": "text/css",
           "/assets/site.js": "text/javascript", "/assets/highlight.css": "text/css",
-          "/protos-branding/protos-logo.png": "image/png"}
+          "/protos-branding/protos-logo.png": "image/png",
+          "/icon-512x512.png": "image/png"}
 APIS = ["/api/live/release", "/api/live/news", "/api/live/issues", "/api/live/actions",
         "/api/live/docs/d064", "/api/live/docs/catalog", "/api/live/docs/development"]
+
+
+class PageHead(HTMLParser):
+    def __init__(self, body):
+        super().__init__(convert_charrefs=True)
+        self.canonicals = []
+        self.descriptions = []
+        self.social = {}
+        self.titles = []
+        self.in_title = False
+        self.feed(body.decode("utf-8"))
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "link" and values.get("rel") == "canonical":
+            self.canonicals.append(values.get("href"))
+
+        if tag == "title":
+            self.in_title = True
+            self.titles.append("")
+
+        if tag == "meta":
+            if values.get("name") == "description":
+                self.descriptions.append(values.get("content"))
+
+            for attribute in ("name", "property"):
+                selector = values.get(attribute, "")
+                if selector.startswith(("og:", "twitter:")):
+                    key = (attribute, selector)
+                    self.social.setdefault(key, []).append(
+                        values.get("content")
+                    )
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.titles[-1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+
+    def valid_social(self, canonical):
+        if len(self.titles) != 1 or len(self.descriptions) != 1:
+            return False
+
+        title = self.titles[0]
+        description = self.descriptions[0]
+
+        if not title or not description:
+            return False
+
+        image = ORIGIN + "/icon-512x512.png"
+        alternative = "Protos programming language"
+
+        expected = {
+            ("property", "og:type"): ["website"],
+            ("property", "og:site_name"): ["Protos"],
+            ("property", "og:title"): [title],
+            ("property", "og:description"): [description],
+            ("property", "og:url"): [canonical],
+            ("property", "og:image"): [image],
+            ("property", "og:image:alt"): [alternative],
+            ("property", "og:image:width"): ["512"],
+            ("property", "og:image:height"): ["512"],
+            ("name", "twitter:card"): ["summary"],
+            ("name", "twitter:title"): [title],
+            ("name", "twitter:description"): [description],
+            ("name", "twitter:image"): [image],
+            ("name", "twitter:image:alt"): [alternative],
+        }
+
+        return self.social == expected
 
 
 class Harness:
@@ -89,7 +164,11 @@ class Harness:
             ok = status == 200 and headers.get("content-type", "").startswith("text/html")
             self.check(ok, "page %s" % path)
             if ok:
-                self.check(('rel="canonical" href="%s%s"' % (ORIGIN, path)).encode() in body, "canonical %s" % path)
+                page = PageHead(body)
+                self.check(page.canonicals == [ORIGIN + path],
+                           "canonical %s" % path)
+                self.check(page.valid_social(ORIGIN + path),
+                           "social metadata %s" % path)
                 head_status, head_headers, head_body = self.request("HEAD", path)
                 # Live sections may change between the two requests; the
                 # length must be a valid decimal and the wire body empty.
@@ -97,7 +176,12 @@ class Harness:
                 self.check(head_status == 200 and head_body == b"" and length.isdigit(),
                            "HEAD %s length, empty body" % path)
         status, headers, body = self.request("GET", "/", {"Host": "evil.example"})
-        self.check(b"https://evil.example" not in body, "canonical origin independent of Host")
+        page = PageHead(body)
+        self.check(
+            status == 200 and page.canonicals == [ORIGIN + "/"]
+            and page.valid_social(ORIGIN + "/"),
+            "canonical and social origin independent of Host"
+        )
 
     # 3 static assets, ETag and 304
     def assets(self):
@@ -105,6 +189,14 @@ class Harness:
             status, headers, body = self.request("GET", path)
             ok = status == 200 and headers.get("content-type", "").startswith(kind) and body
             self.check(ok, "asset %s" % path)
+            if path == "/icon-512x512.png" and ok:
+                self.check(
+                    body[:8] == bytes.fromhex("89504e470d0a1a0a")
+                    and body[12:16] == b"IHDR"
+                    and int.from_bytes(body[16:20], "big") == 512
+                    and int.from_bytes(body[20:24], "big") == 512,
+                    "social image PNG dimensions 512x512"
+                )
             etag = headers.get("etag")
             if ok and etag:
                 again, _, again_body = self.request("GET", path, {"If-None-Match": etag})
@@ -151,6 +243,14 @@ class Harness:
                 continue
             status, _, body = self.request("GET", "/docs/document/" + entry["path"])
             self.check(status == 200, "document %s" % entry["path"])
+            if status == 200:
+                canonical = ORIGIN + "/docs/document/" + entry["path"]
+                page = PageHead(body)
+                self.check(
+                    page.canonicals == [canonical]
+                    and page.valid_social(canonical),
+                    "document canonical and social metadata %s" % entry["path"]
+                )
             self.check(revision.encode() in body and entry["blobSha"].encode() in body, "provenance %s" % entry["path"])
             if entry["path"].endswith(".protos"):
                 self.check(b'class="hl-' in body, "native highlighting %s" % entry["path"])
@@ -184,7 +284,7 @@ class Harness:
             self.check(ok and status not in (301, 302), "historical %s -> %d" % (route["url"], status))
 
     # 9 robots and sitemaps
-    def seo(self):
+    def seo(self, catalog):
         status, _, body = self.request("GET", "/robots.txt")
         self.check(status == 200 and b"Sitemap: https://www.protoslang.com/sitemap-index.xml" in body, "robots.txt")
         status, _, body = self.request("GET", "/sitemap-index.xml")
@@ -193,8 +293,49 @@ class Harness:
         if self.mode == "fixture":
             self.check(status == 503, "dynamic sitemap unavailable, not empty success")
         else:
-            self.check(status == 200 and b"/docs/document/" in body and b"/api/" not in body and b"lastmod" not in body,
+            self.check(status == 200 and b"/docs/document/" in body and b"lastmod" not in body,
                        "sitemap-0 content")
+            if status == 200 and catalog is not None:
+                root = ElementTree.fromstring(body)
+                namespace = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+                locations = [
+                    node.text for node in root.findall("s:url/s:loc", namespace)
+                ]
+
+                expected = {
+                    ORIGIN + "/docs/document/" + entry["path"]
+                    for entry in catalog["catalog"]["entries"]
+                    if not entry["path"].endswith("/AGENTS.md")
+                    and entry["path"] != "spec/PROTOS_SPEC_CHANGELOG.md"
+                }
+
+                actual = {
+                    url for url in locations
+                    if url.startswith(ORIGIN + "/docs/document/")
+                }
+
+                self.check(
+                    all(
+                        url.startswith(ORIGIN + "/")
+                        and not urlsplit(url).path.startswith("/api/")
+                        for url in locations
+                    ),
+                    "sitemap contains only public page URLs"
+                )
+
+                self.check(len(locations) == len(set(locations)),
+                           "sitemap contains no duplicate URLs")
+
+                for url in sorted(expected - actual):
+                    print("MISSING SITEMAP " + url)
+
+                for url in sorted(actual - expected):
+                    print("UNEXPECTED SITEMAP " + url)
+
+                self.check(actual == expected,
+                           "sitemap exact document coverage (%d/%d)" %
+                           (len(actual), len(expected)))
+
 
     # 10 status semantics
     def statuses(self):
@@ -246,7 +387,7 @@ def main(argv):
     catalog = harness.apis()
     harness.documents(catalog)
     harness.historical(args.historical)
-    harness.seo()
+    harness.seo(catalog)
     harness.statuses()
     harness.concurrency(args.concurrency)
     if args.slow_client:

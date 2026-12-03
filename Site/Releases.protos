@@ -120,6 +120,16 @@ normalize: (node) => {
     }
 }
 
+// Parse and normalize in an isolated CPU execution domain.
+normalizeAsync: (bytes, maximum) => {
+    work: (payload, limit) => {
+        Local: import("./Releases.protos")
+        LocalJson: import("./Json.protos")
+        Local.normalize(LocalJson.parseBytes(payload, limit))
+    }
+    work.parallel(bytes, maximum)
+}
+
 assetNode: (asset) => {
     Json.obj(Array(
         Array("name", Json.str(asset.name)),

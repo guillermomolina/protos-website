@@ -19,6 +19,47 @@ failed: () => {
     }
 }
 
+// All social metadata uses the Standard Library HTML admission policy.
+socialMetadata: (model, canonical) => {
+    image: Config.publicOrigin + "/icon-512x512.png"
+    alternative: "Protos programming language"
+
+    properties: Array(
+        Array("og:type", "website"),
+        Array("og:site_name", "Protos"),
+        Array("og:title", model.title),
+        Array("og:description", model.description),
+        Array("og:url", canonical),
+        Array("og:image", image),
+        Array("og:image:alt", alternative),
+        Array("og:image:width", "512"),
+        Array("og:image:height", "512")
+    )
+
+    names: Array(
+        Array("twitter:card", "summary"),
+        Array("twitter:title", model.title),
+        Array("twitter:description", model.description),
+        Array("twitter:image", image),
+        Array("twitter:image:alt", alternative)
+    )
+
+    Arrays.concat(
+        Arrays.map(properties, (pair) => {
+            Html.element("meta", %{
+                "property": pair[0]
+                "content": pair[1]
+            })
+        }),
+        Arrays.map(names, (pair) => {
+            Html.element("meta", %{
+                "name": pair[0]
+                "content": pair[1]
+            })
+        })
+    )
+}
+
 // shell: { headStart, headEnd, bodyStart, bodyEnd }; page: { title,
 // description, canonicalPath, indexable, body }. Answers { ok, bytes }.
 page: (shell, model) => {
@@ -36,18 +77,9 @@ page: (shell, model) => {
         "rel": "canonical"
         "href": canonical
     }))
-    Acc.append(headItems, Html.element("meta", %{
-        "property": "og:title"
-        "content": model.title
-    }))
-    Acc.append(headItems, Html.element("meta", %{
-        "property": "og:description"
-        "content": model.description
-    }))
-    Acc.append(headItems, Html.element("meta", %{
-        "property": "og:url"
-        "content": canonical
-    }))
+    for(node in socialMetadata(model, canonical)) {
+        Acc.append(headItems, node)
+    }
     if(!model.indexable) {
         Acc.append(headItems, Html.element("meta", %{
             "name": "robots"
@@ -91,12 +123,40 @@ breadcrumbs: (items) => {
     }, Html.element("ol", ...nodes))
 }
 
+// Heading IDs retain their Unicode spelling. URI fragments encode
+// UTF-8 octets outside the RFC 3986 unreserved ASCII set.
+headingHref: (id) => {
+    target: Text.builder()
+    target.add(35)
+    digits: "0123456789ABCDEF"
+
+    for(octet in Encoding.UTF8.encode(id)) {
+        unreserved: (
+            (octet >= 65 && octet <= 90) ||
+            (octet >= 97 && octet <= 122) ||
+            (octet >= 48 && octet <= 57) ||
+            octet == 45 || octet == 46 ||
+            octet == 95 || octet == 126
+        )
+
+        if(unreserved) {
+            target.add(octet)
+        } else {
+            target.add(37)
+            Text.appendText(target, digits[octet.div(16)])
+            Text.appendText(target, digits[octet.mod(16)])
+        }
+    }
+
+    Text.build(target)
+}
+
 toc: (headings) => {
     selected: Arrays.filter(headings, (heading) => { heading.level == 2 || heading.level == 3 })
     if(selected.size() == 0) { ^Html.fragment() }
     items: Arrays.map(selected, (heading) => {
         Html.element("li", %{ "class": "toc-level-" + Text.decimal(heading.level) },
-            Html.a(%{ "href": "#" + heading.id }, heading.text))
+            Html.a(%{ "href": headingHref(heading.id) }, heading.text))
     })
     Html.element("nav", %{
         "class": "toc"

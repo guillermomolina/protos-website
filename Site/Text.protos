@@ -70,16 +70,29 @@ utf16Units: (text) => {
 // ---------------------------------------------------------------------------
 // Ranges and searching (scalar indices)
 
+// Traverse UTF-8 once, counting only scalar-leading octets.
+// Keep the original scalar-indexed range and exact source spelling.
 slice: (text, start, end) => {
-    if(start < 0 || start > end || end > text.size()) {
+    length: text.size()
+    if(start < 0 || start > end || end > length) {
         Error { message: "text slice out of range" }.signal()
     }
+    if(start == end) { ^"" }
+    if(start == 0 && end == length) { ^text }
+
     target: builder()
-    index: start
-    while(index < end) {
-        appendText(target, text[index])
-        index = index + 1
+    position: 0 - 1
+
+    for(octet in Encoding.UTF8.encode(text)) {
+        if(octet < 128 || octet >= 192) {
+            position = position + 1
+            if(position >= end) { ^build(target) }
+        }
+        if(position >= start) {
+            target.add(octet)
+        }
     }
+
     build(target)
 }
 

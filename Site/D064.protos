@@ -207,6 +207,30 @@ admitDocument: (admission, bytes) => {
 // Transport procedure. `get(url, headers, maximum)` is the Upstreams
 // coordinator method or a test callable answering the same records.
 
+admitIndexAsync: (bytes) => {
+    work: (payload) => {
+        Local: import("./D064.protos")
+        Local.admitIndex(payload)
+    }
+    work.parallel(bytes)
+}
+
+// Verify the exact raw Bytes before constructing the presentation model.
+// Both authenticated representations cross the boundary as ordinary data.
+admitPublicationAsync: (admission, bytes) => {
+    work: (descriptor, payload) => {
+        Local: import("./D064.protos")
+        admitted: Local.admitDocument(descriptor, payload)
+        if(!admitted.ok) { ^admitted }
+        {
+            ok: true
+            root: admitted.root
+            model: Local.model(descriptor.lock, admitted.root)
+        }
+    }
+    work.parallel(admission, bytes)
+}
+
 fetchPublication: (get, lock) => {
     tokenResponse: get(tokenUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Token)
     if(!tokenResponse.ok || tokenResponse.status != 200) { ^refuse("token-unavailable") }
@@ -232,11 +256,12 @@ fetchPublication: (get, lock) => {
         if(!cdn.ok || cdn.status != 200) { ^refuse("cdn-unavailable") }
         body = cdn.body
     }
-    document: admitDocument(manifest.admission, body)
+    document: admitPublicationAsync(manifest.admission, body).value()
     if(!document.ok) { ^document }
     {
         ok: true
         root: document.root
+        model: document.model
         bytes: body
     }
 }
