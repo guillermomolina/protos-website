@@ -5,7 +5,7 @@
 # dependency:
 #   BASE_IMAGE           glibc runtime base pinned by digest (name@sha256:...);
 #                        must provide /bin/sh, /bin/bash and useradd
-#   UNPACK_IMAGE         digest-pinned image with sha256sum and python3, used
+#   UNPACK_IMAGE         digest-pinned image with sha256sum and unzip, used
 #                        only in the verification stage (not shipped)
 #   NATIVE_DIST_SHA256   SHA-256 of the verified Protos Native distribution
 #   NATIVE_DIST_VERSION  Protos Native version contained in the archive
@@ -38,7 +38,7 @@ RUN for image in "${BASE_IMAGE}" "${UNPACK_IMAGE}"; do case "$image" in *@sha256
 COPY dist-input/protos-native.zip /tmp/protos-native.zip
 RUN echo "${NATIVE_DIST_SHA256}  /tmp/protos-native.zip" | sha256sum -c - \
     && mkdir -p /opt/protos \
-    && python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" /tmp/protos-native.zip /opt/protos \
+    && unzip -q /tmp/protos-native.zip -d /opt/protos \
     && launcher="$(find /opt/protos -path '*/bin/protos' -type f | head -n 1)" \
     && test -n "$launcher" && chmod 0755 "$launcher" \
     && ln -s "$launcher" /opt/protos/protos

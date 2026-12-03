@@ -34,7 +34,7 @@ help:
 prepare: prepare-assets
 
 prepare-assets:
-	$(PYTHON) scripts/prepare-assets.py --ca-bundle "$(CA_BUNDLE)" --output "$(DATA_DIR)" \
+	bash scripts/prepare-assets.sh --ca-bundle "$(CA_BUNDLE)" --output "$(DATA_DIR)" \
 	  --listen-address "$(BIND_ADDR)" --listen-port "$(PORT)"
 
 run:
@@ -43,7 +43,7 @@ run:
 # Verify prepared local inputs and the package manifest.
 check:
 	$(PROTOS) package manifest
-	$(PYTHON) scripts/prepare-assets.py --verify-only --output "$(DATA_DIR)"
+	bash scripts/prepare-assets.sh --verify-only --output "$(DATA_DIR)"
 	$(PYTHON) -m unittest discover -s tests/acceptance -p 'test_*.py'
 	git diff --check
 

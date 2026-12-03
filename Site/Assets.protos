@@ -1,7 +1,7 @@
 // Fixed asset registry and prepared-data loading
 //
 // The RootActor's Filesystem grant is confined to the prepared data directory
-// (scripts/prepare-assets.py). Only the trusted registry below becomes
+// (scripts/prepare-assets.sh). Only the trusted registry below becomes
 // filesystem Paths, built component by component; an HTTP request path is
 // never translated into a filesystem path. Every file is checked against the
 // preparation inventory (size and SHA-256) before admission. Certificates,

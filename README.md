@@ -102,8 +102,10 @@ No visitor IPs, cookies, headers or request/response bodies are logged.
 This is not a wire-level access log.
 
 
-Order: prepare, check, test, run, smoke. Only the installed Protos Native
-runtime and the local preparation tools are required.
+Order: prepare, check, test, run, smoke. Preparation uses Bash,
+jq, OpenSSL and standard Linux utilities. Python is required only by
+the external acceptance and test fixtures, not to prepare, build or
+run the production image.
 
 ```sh
 make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
@@ -112,7 +114,7 @@ make test PROTOS=/home/guille/.local/bin/protos   # protos run WebsiteTests + re
 make run PROTOS=/home/guille/.local/bin/protos    # http://127.0.0.1:18080/
 ```
 
-`make prepare` runs `scripts/prepare-assets.py`, which builds `.prepared/data/` with the
+`make prepare` runs `scripts/prepare-assets.sh`, which builds `.prepared/data/` with the
 fixed public assets, shell segments, editorial content, DER trust anchors
 extracted from the selected CA bundle (≤256 certificates, ≤64 KiB each,
 ≤4 MiB total) and `inventory.json`. The service verifies every file against

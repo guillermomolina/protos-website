@@ -16,7 +16,7 @@ on:
         description: Digest-pinned glibc runtime base image (name@sha256:...)
         required: true
       unpack_image:
-        description: Digest-pinned verification-stage image (name@sha256:...)
+        description: Digest-pinned verification-stage image with unzip and sha256sum (name@sha256:...)
         required: true
 
 permissions:
