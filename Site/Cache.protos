@@ -70,13 +70,14 @@ makeCache: (name, maxBytes, maxEntries) => {
                 if(!this.evictOne()) { ^false }
             }
             this.useCounter = this.useCounter + 1
+            insertionOrder: this.useCounter
             this.entries[key] = {
                 key: key
                 identity: identity
                 payload: payload
                 cost: cost
                 refreshedAt: now
-                lastUse: this.useCounter
+                lastUse: insertionOrder
                 freshUntil: now + freshNanoseconds
                 expiresAt: now + staleNanoseconds
             }
