@@ -735,6 +735,58 @@ tests: [
         publicationAvailable = false
         A.equal(dispatch(requestFor("/sitemap-index.xml")).status, 200, "index independent")
     }],
+    ["cached representation reuses bytes and validator", () => {
+        worker: Routes.makeWorker(null)
+        calls: 0
+
+        produce: () => {
+            calls = calls + 1
+            A.utf8("representation")
+        }
+
+        first: Routes.cachedRepresentation(worker,
+            requestFor("/docs/live/"), "test:a", "a",
+            Http.contentTypes["html"], produce)
+
+        A.equal(first.status, 200, "first response")
+        A.equal(calls, 1, "initial production")
+
+        tag: Http.headerValue(first.headers, "ETag")
+        A.equal(tag, Http.etag(Text.sha256Hex(first.body)),
+            "content-derived validator")
+
+        conditional: requestFor("/docs/live/")
+        conditional.headers = Array(Http.header("If-None-Match", tag))
+
+        second: Routes.cachedRepresentation(worker,
+            conditional, "test:a", "a",
+            Http.contentTypes["html"], produce)
+
+        A.equal(second.status, 304, "conditional hit")
+        A.equal(second.body, null, "no conditional body")
+        A.equal(calls, 1, "no repeated production")
+
+        third: Routes.cachedRepresentation(worker,
+            requestFor("/docs/live/"), "test:a", "a",
+            Http.contentTypes["html"], produce)
+
+        A.equal(third.status, 200, "unconditional cache hit")
+        A.equal(Text.decodeExact(third.body), "representation",
+            "cached bytes")
+        A.equal(calls, 1, "no repeated rendering")
+
+        changed: Routes.cachedRepresentation(worker,
+            conditional, "test:b", "b",
+            Http.contentTypes["html"], () => {
+                calls = calls + 1
+                A.utf8("changed representation")
+            })
+
+        A.equal(changed.status, 200, "changed identity")
+        A.equal(calls, 2, "new representation produced")
+        A.check(Http.headerValue(changed.headers, "ETag") != tag,
+            "changed validator")
+    }],
     ["route registry", () => {
         A.check(Arrays.contains(Routes.fixedPublicPaths, "/reference/language/changelog/protos-spec-changelog-01300-01399/"), "changelog routes")
         A.check(!Arrays.contains(Routes.fixedPublicPaths, "/api/live/release"), "API excluded from sitemap")

@@ -167,6 +167,56 @@ htmlPage: (worker, request, status, model) => {
     htmlBytes(request, status, rendered.bytes)
 }
 
+// Cache the final representation and its content-derived validator.
+cachedRepresentation: (worker, request, key, identity, contentType, produce) => {
+    cached: worker.pages.lookup(key, 0)
+    payload: null
+
+    if(cached.state != "missing") {
+        payload = cached.entry.payload
+    } else {
+        bytes: produce()
+        if(bytes == null) {
+            ^Http.plainError(503, "Representation exceeds the page limit")
+        }
+
+        tag: Http.etag(Text.sha256Hex(bytes))
+        payload = {
+            bytes: bytes
+            tag: tag
+        }
+
+        worker.pages.insert(key, null, identity, payload,
+            bytes.size() + tag.size(), 0,
+            9223372036854775807, 9223372036854775807)
+    }
+
+    if(Http.notModified(request, payload.tag)) {
+        ^Http.notModifiedResponse(payload.tag, Http.cacheControl["page"])
+    }
+
+    Http.response(200, contentType, Http.cacheControl["page"],
+        payload.bytes, Array(Array("ETag", Http.latin1(payload.tag))))
+}
+
+cachedCatalogPage: (worker, request, familyName) => {
+    site: worker.siteData()
+    if(site == null) {
+        ^Http.plainError(503, "Service starting")
+    }
+
+    catalog: worker.catalog
+    state: worker.catalogState
+    key: "catalog-page:" + catalog.revision + ":" + state + ":" + familyName
+
+    cachedRepresentation(worker, request, key, catalog.revision,
+        Http.contentTypes["html"], () => {
+            rendered: Render.page(site.shell,
+                Pages.catalogPage(catalog, state, familyName, null))
+            if(rendered.ok) { rendered.bytes } else { null }
+        })
+}
+
 errorPage: (worker, request, status, path) => { htmlPage(worker, request, status, Pages.error(status, path)) }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +483,7 @@ catalogPage: (worker, request, admitted) => {
     names: pageQueryNames(admitted)
     familyName: Http.queryValue(admitted, "family")
     if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, "/docs/live/") }
-    if(names.size() == 0) { ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, "all", null)) }
+    if(names.size() == 0) { ^cachedCatalogPage(worker, request, "all") }
     familyValid: familyName != null && (familyName == "all" || Arrays.contains(families, familyName))
     if(names.size() == 2 && Arrays.contains(names, "family") && Arrays.contains(names, "path")) {
         path: Http.queryValue(admitted, "path")
@@ -444,7 +494,7 @@ catalogPage: (worker, request, admitted) => {
         ^Http.redirect(308, "/docs/document/" + path)
     }
     if(names.size() == 1 && familyValid) {
-        ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, familyName, null))
+        ^cachedCatalogPage(worker, request, familyName)
     }
     if(names.size() == 2 && familyValid && Arrays.contains(names, "filter")) {
         filter: Http.queryValue(admitted, "filter")
@@ -465,7 +515,12 @@ sitemapPage: (worker, request) => {
     if(!worker.refreshCatalog()) {
         ^Http.response(503, Http.contentTypes["text"], "no-store", Encoding.UTF8.encode("Sitemap temporarily unavailable\n"), Array(retryAfter))
     }
-    textResponse(request, Http.contentTypes["xml"], Sitemap.urls(fixedPublicPaths, worker.catalog))
+    catalog: worker.catalog
+    key: "sitemap:development:" + catalog.revision
+    cachedRepresentation(worker, request, key, catalog.revision,
+        Http.contentTypes["xml"], () => {
+            Encoding.UTF8.encode(Sitemap.urls(fixedPublicPaths, catalog))
+        })
 }
 
 apiSitemapPage: (worker, request) => {
@@ -473,7 +528,13 @@ apiSitemapPage: (worker, request) => {
     if(reply == null) {
         ^Http.response(503, Http.contentTypes["text"], "no-store", Encoding.UTF8.encode("Sitemap temporarily unavailable\n"), Array(retryAfter))
     }
-    textResponse(request, Http.contentTypes["xml"], Sitemap.apiUrls(worker.d064Model))
+    model: worker.d064Model
+    digest: worker.d064Digest
+    key: "sitemap:publication:" + digest
+    cachedRepresentation(worker, request, key, digest,
+        Http.contentTypes["xml"], () => {
+            Encoding.UTF8.encode(Sitemap.apiUrls(model))
+        })
 }
 
 apiIndexPage: (worker, request) => {
