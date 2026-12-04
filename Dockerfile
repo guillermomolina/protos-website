@@ -39,16 +39,25 @@ COPY dist-input/protos-native.zip /tmp/protos-native.zip
 RUN echo "${NATIVE_DIST_SHA256}  /tmp/protos-native.zip" | sha256sum -c - \
     && mkdir -p /opt/protos \
     && unzip -q /tmp/protos-native.zip -d /opt/protos \
-    && launcher="$(find /opt/protos -path '*/bin/protos' -type f | head -n 1)" \
-    && test -n "$launcher" && chmod 0755 "$launcher" \
-    && ln -s "$launcher" /opt/protos/protos
+    && bundle="/opt/protos/protos-${NATIVE_DIST_VERSION}-native-linux-x86_64" \
+    && test -f "$bundle/bin/protos" \
+    && test -f "$bundle/libexec/protos-native" \
+    && test -f "$bundle/SOURCE.txt" \
+    && test -f "$bundle/RUNTIME.txt" \
+    && grep -Fx "release_version=${NATIVE_DIST_VERSION}" "$bundle/SOURCE.txt" \
+    && grep -Fx "public_release=true" "$bundle/SOURCE.txt" \
+    && grep -Fx "source_dirty=false" "$bundle/SOURCE.txt" \
+    && grep -Fx "target_arch=x86_64" "$bundle/RUNTIME.txt" \
+    && grep -Fx "external_java_required=false" "$bundle/RUNTIME.txt" \
+    && chmod 0755 "$bundle/bin/protos" "$bundle/libexec/protos-native" \
+    && mv "$bundle" /opt/protos/runtime
 
 FROM --platform=linux/amd64 ${BASE_IMAGE} AS production
 ARG NATIVE_DIST_SHA256
 ARG NATIVE_DIST_VERSION
 COPY --from=unpack /opt/protos /opt/protos
-RUN ln -s /opt/protos/protos /usr/local/bin/protos \
-    && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin protos-website
+ENV PATH="/opt/protos/runtime/bin:${PATH}"
+RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin protos-website
 
 WORKDIR /app
 COPY --chown=root:root package.toml protos.lock protos-runtime.lock.json ./
