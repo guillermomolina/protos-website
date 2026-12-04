@@ -33,8 +33,8 @@ class PackageContract(unittest.TestCase):
 
     def test_runtime_lock(self):
         data = json.loads((ROOT / "protos-runtime.lock.json").read_text())
-        self.assertEqual(data["sourceRevision"], "e7d6cb355f7a3b418f7aafb86e250ceb802cf6c8")
-        self.assertEqual(data["runtimeVersion"], "0.4.266-SNAPSHOT")
+        self.assertEqual(data["sourceRevision"], "6c4f3070b1f5ff17867de276f534bf032d51a221")
+        self.assertEqual(data["runtimeVersion"], "0.4.272-SNAPSHOT")
         self.assertEqual(data["platform"], "linux/amd64")
 
     def test_application_modules_exist(self):

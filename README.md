@@ -7,10 +7,13 @@ repository renders, navigates and serves it without maintaining a content fork.
 
 > Status: WEB016-C/D implementation. Core and Standard Library
 > contracts were reviewed at `90daaf45391ab6104561d5f2dc4c57b212fec688`.
-> The local Native runtime baseline is `0.4.266-SNAPSHOT`
-> at `e7d6cb355f7a3b418f7aafb86e250ceb802cf6c8`, including I191 Standard Library source analysis.
-> Application runtime acceptance is pending. No production readiness,
-> visual parity, performance or indexing results are claimed.
+> The local Native runtime baseline is `0.4.272-SNAPSHOT`
+> at `6c4f3070b1f5ff17867de276f534bf032d51a221`, including I191 Standard Library source analysis.
+> Local Native application acceptance passed: 90 application tests,
+> 22 repository tests and five real transport contract checks.
+> The acceptance runtime was built from a clean source revision.
+> Production readiness, complete browser visual parity and search-engine
+> indexing outcomes are not claimed.
 > Publication, deployment, ingress validation and cutover belong
 > to the separate WEB016-E gate.
 
@@ -83,8 +86,8 @@ repository renders, navigates and serves it without maintaining a content fork.
 
 - `package.toml` / `protos.lock`: the dependency-free website package,
   exporting `Main`, `Handler`, `WebsiteTests` and `TransportTests`.
-- `protos-runtime.lock.json`: Native runtime `0.4.266-SNAPSHOT`,
-  revision `e7d6cb355f7a3b418f7aafb86e250ceb802cf6c8`, Linux amd64.
+- `protos-runtime.lock.json`: Native runtime `0.4.272-SNAPSHOT`,
+  revision `6c4f3070b1f5ff17867de276f534bf032d51a221`, Linux amd64.
 - Lexer and highlighting are provided by the installed Standard Library:
   `std:source/lexer` and `std:source/highlight`.
 - No Protos source checkout or vendored package is required.
@@ -163,6 +166,34 @@ routes (`tests/fixtures/historical-routes.json`), robots/sitemaps, status
 semantics, HEAD/304 behavior, bounded concurrency and an optional
 slow-client/disconnect scenario whose behavior is recorded, not assumed.
 
+### Local acceptance evidence
+
+The Native development runtime recorded in `protos-runtime.lock.json`
+was used for the following checks:
+
+- 90 application tests, zero failures.
+- 22 repository tests, zero failures.
+- Five real HTTP transport contract checks, zero failures.
+- Successful deadline observation, cancellation, terminal settlement,
+  connection closure handling and late response handling.
+- All 123 historical routes checked.
+- Independent development and published API sitemaps: 736 and 22 URLs
+  respectively at the audited catalog and publication revisions.
+- All 758 sitemap pages checked for canonical and social metadata.
+- All 580 canonical documents checked for source provenance.
+- Internal-link audit covering 5,550 distinct destinations and fragments.
+  Three broken documentation fragments were corrected upstream in
+  `5b17d8c6f936c8c815deacb6abbd81a452c42483`
+  and their destination anchors were subsequently verified.
+- Campaign parameter HTTP acceptance completed without failures.
+- Bash preparation and verification of 146 prepared files.
+- Progressive mobile navigation repository checks and exact HTTP asset
+  delivery checks passed. Complete browser visual acceptance remains
+  separate.
+
+These are local acceptance observations, not production capacity,
+availability or search-engine indexing guarantees.
+
 ## Routes
 
 - Canonical documents: `/docs/document/<exact repository path>`
@@ -177,8 +208,13 @@ slow-client/disconnect scenario whose behavior is recorded, not assumed.
   `/reference/standard-library/source/`.
 - APIs (unchanged contracts): `/api/live/{release,news,issues,actions}`,
   `/api/live/docs/{d064,document,catalog,development}`.
-- `robots.txt`, `sitemap-index.xml`, `sitemap-0.xml` (generated from one
-  catalog generation; 503 rather than an empty sitemap when unavailable).
+- `robots.txt` and `sitemap-index.xml` expose two independent sitemaps:
+  `sitemap-0.xml` for development documentation and public website pages,
+  and `sitemap-api.xml` for the authenticated D064 publication.
+  Each sitemap returns 503 when its own authority is unavailable.
+- Public HTML pages accept the six supported UTM campaign parameters
+  without changing representations, canonical URLs or functional catalog
+  selections. API and static asset query policies remain strict.
 - Historical URLs come from the explicit registry in `Site/LegacyRoutes.protos`:
   308 to verified canonical documents, real family/tutorial indexes, D064
   module pages, and 410 for the eight fixed-width integer source pages and the
