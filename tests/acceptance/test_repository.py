@@ -173,6 +173,43 @@ class HistoricalRoutes(unittest.TestCase):
 
 
 class BrowserSafety(unittest.TestCase):
+    def test_mobile_navigation_is_progressive(self):
+        css = (ROOT / "public/assets/site.css").read_text()
+        script = (ROOT / "public/assets/site.js").read_text()
+        shell = (ROOT / "assets/shell/body-start.html").read_text()
+
+        self.assertNotIn("data-menu-ready", shell)
+        self.assertNotIn("data-theme-ready", shell)
+
+        self.assertNotRegex(
+            css,
+            r"(?m)^\s*\.primary-nav(?: a:not\(\.github-link\))?\s*\{\s*display:\s*none"
+        )
+
+        self.assertIn(
+            ".site-header:not([data-menu-ready]) .primary-nav",
+            css
+        )
+        self.assertIn(
+            ".site-header[data-menu-ready] .primary-nav",
+            css
+        )
+        self.assertIn(
+            ".site-header[data-menu-ready][data-menu-open] .primary-nav",
+            css
+        )
+        self.assertIn(
+            "header.setAttribute('data-menu-ready', '')",
+            script
+        )
+        self.assertIn(
+            "toggle.setAttribute('data-theme-ready', '')",
+            script
+        )
+
+        for path in ("/learn/", "/reference/", "/design/", "/community/"):
+            self.assertIn('href="' + path + '"', shell)
+
     def test_no_unsafe_dom_sinks(self):
         script = (ROOT / "public/assets/site.js").read_text()
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function"):

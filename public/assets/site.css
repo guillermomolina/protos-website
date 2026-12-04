@@ -636,10 +636,6 @@ footer {
     width: 150px;
   }
 
-  .primary-nav a:not(.github-link) {
-    display: none;
-  }
-
   .github-link {
     border-left: 0;
     padding-left: 0;
@@ -859,20 +855,37 @@ footer {
   font: inherit;
 }
 
-.menu-toggle {
+.menu-toggle,
+.theme-toggle:not([data-theme-ready]) {
   display: none;
 }
 
 @media (max-width: 760px) {
-  .menu-toggle {
+  .site-header:not([data-menu-ready]) {
+    position: static;
+  }
+
+  .site-header:not([data-menu-ready]) .header-inner {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-block: 0.75rem;
+  }
+
+  .site-header:not([data-menu-ready]) .primary-nav {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+  }
+
+  .site-header[data-menu-ready] .menu-toggle {
     display: inline-flex;
   }
 
-  .primary-nav {
+  .site-header[data-menu-ready] .primary-nav {
     display: none;
   }
 
-  .site-header[data-menu-open] .primary-nav {
+  .site-header[data-menu-ready][data-menu-open] .primary-nav {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -885,9 +898,6 @@ footer {
     border-bottom: 1px solid var(--line);
   }
 
-  .site-header[data-menu-open] .primary-nav a:not(.github-link) {
-    display: block;
-  }
 }
 
 :root[data-theme='dark'] {

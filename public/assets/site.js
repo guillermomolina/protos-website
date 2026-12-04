@@ -18,6 +18,7 @@
       else header.removeAttribute('data-menu-open');
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
+    header.setAttribute('data-menu-ready', '');
   }
 
   // Theme selection (light/dark), persisted locally.
@@ -30,6 +31,7 @@
       root.dataset.theme = next;
       try { localStorage.setItem('protos-theme', next); } catch (e) { /* optional */ }
     });
+    toggle.setAttribute('data-theme-ready', '');
   }
 
   // Copy-to-clipboard for the installation commands. The button is created
