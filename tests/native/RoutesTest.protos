@@ -8,6 +8,7 @@ Text: import("../../Site/Text.protos")
 LegacyRoutes: import("../../Site/LegacyRoutes.protos")
 Sitemap: import("../../Site/Sitemap.protos")
 Routes: import("../../Site/Routes.protos")
+Http: import("../../Site/Http.protos")
 Service: import("../../Site/Service.protos")
 Upstreams: import("../../Site/Upstreams.protos")
 F: import("./Fixtures.protos")
@@ -123,6 +124,85 @@ requestFor: (path) => {
 }
 
 tests: [
+    ["public page campaign parameters", () => {
+        dispatch: fixtureDispatcher(fixtureService())
+        original: dispatch(requestFor("/"))
+        A.equal(original.status, 200, "homepage")
+
+        originalTag: Http.headerValue(original.headers, "ETag")
+
+        for(name in Routes.trackingParameters) {
+            path: "/?" + name + "=chatgpt.com"
+            tagged: dispatch(requestFor(path))
+
+            A.equal(tagged.status, 200, "campaign " + name)
+            A.equal(
+                Text.decodeExact(tagged.body),
+                Text.decodeExact(original.body),
+                "same representation"
+            )
+            A.equal(
+                Http.headerValue(tagged.headers, "ETag"),
+                originalTag,
+                "same entity tag"
+            )
+        }
+
+        combined: "/?utm_source=reddit&utm_medium=social&utm_campaign=release"
+        A.equal(dispatch(requestFor(combined)).status, 200, "combined campaign")
+
+        conditional: requestFor(combined)
+        conditional.headers = Array(Http.header("If-None-Match", originalTag))
+        A.equal(dispatch(conditional).status, 304, "conditional campaign request")
+
+        slash: dispatch(requestFor("/learn?utm_source=chatgpt.com"))
+        A.equal(slash.status, 308, "canonical slash")
+        A.equal(
+            Http.headerValue(slash.headers, "Location"),
+            "https://www.protoslang.com/learn/",
+            "canonical redirect without campaign"
+        )
+
+        A.equal(
+            dispatch(requestFor("/definitely-missing/?utm_source=x")).status,
+            404,
+            "missing page remains missing"
+        )
+
+        A.equal(
+            dispatch(requestFor("/reference/standard-library/source/core/uint8/?utm_source=x")).status,
+            410,
+            "retired page remains retired"
+        )
+
+        for(path in Array(
+            "/?branch=dev",
+            "/?utm_source=x&branch=dev",
+            "/?utm_unknown=x",
+            "/?utm_source=x&utm_source=y",
+            "/?utm_source=%00",
+            "/?utm_source=%2f",
+            "/?utm_source=%zz",
+            "/docs/%2e%2e/?utm_source=x",
+            "/robots.txt?utm_source=x",
+            "/sitemap-index.xml?utm_source=x",
+            "/sitemap-0.xml?utm_source=x",
+            "/sitemap-api.xml?utm_source=x",
+            "/api/live/release?utm_source=x"
+        )) {
+            A.equal(dispatch(requestFor(path)).status, 400, "reject " + path)
+        }
+
+        catalog: Http.admitTarget(A.ascii(
+            "/docs/live/?family=spec&filter=values&utm_source=reddit"
+        ))
+        A.check(catalog.ok, "catalog query admitted")
+        names: Routes.pageQueryNames(catalog)
+        A.equal(names.size(), 2, "functional parameters retained")
+        A.check(Arrays.contains(names, "family"), "family retained")
+        A.check(Arrays.contains(names, "filter"), "filter retained")
+        A.check(!Arrays.contains(names, "utm_source"), "campaign excluded")
+    }],
     ["complete structured social metadata", () => {
         shell: {
             headStart: "<!doctype html><html><head>"

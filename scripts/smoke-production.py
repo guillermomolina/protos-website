@@ -431,6 +431,66 @@ class Harness:
         if development is not None and published is not None:
             self.check(not development.intersection(published), "sitemap authorities are disjoint")
 
+    def tracking(self):
+        paths = ["/", "/community/", "/community/news/"]
+
+        if self.mode == "public":
+            paths.extend([
+                "/learn/guide/",
+                "/docs/live/",
+                "/docs/document/spec/PROTOS_LANGUAGE_SPEC.md",
+                "/reference/standard-library/source/core/",
+                "/reference/standard-library/api/",
+                "/reference/standard-library/api/uri/"
+            ])
+
+        for path in paths:
+            tagged = path + "?utm_source=chatgpt.com&utm_medium=referral"
+            status, headers, body = self.request("GET", tagged)
+
+            ok = status == 200 and headers.get(
+                "content-type", ""
+            ).startswith("text/html")
+
+            if ok:
+                page = PageHead(body)
+                ok = (
+                    page.canonicals == [ORIGIN + path]
+                    and page.valid_social(ORIGIN + path)
+                    and b"utm_source=chatgpt.com" not in body
+                )
+
+            self.check(ok, "campaign page " + path)
+
+        if self.mode == "public":
+            path = "/docs/live/?family=spec&filter=values"
+            status, _, original = self.request("GET", path)
+            tagged, _, body = self.request(
+                "GET", path + "&utm_source=reddit"
+            )
+            self.check(
+                status == 200 and tagged == 200 and original == body,
+                "campaign preserves catalog filter"
+            )
+
+        for path in [
+            "/?branch=dev",
+            "/?utm_source=x&branch=dev",
+            "/?utm_source=x&utm_source=y",
+            "/?utm_source=%00",
+            "/api/live/release?utm_source=x",
+            "/assets/site.css?utm_source=x",
+            "/sitemap-index.xml?utm_source=x",
+            "/docs/live/?family=spec&branch=dev&utm_source=x"
+        ]:
+            if self.mode == "fixture" and path.startswith("/docs/live/"):
+                continue
+            status, _, _ = self.request("GET", path)
+            self.check(status == 400, "campaign rejection " + path)
+
+        status, _, body = self.request("HEAD", "/?utm_source=chatgpt.com")
+        self.check(status == 200 and body == b"", "campaign HEAD")
+
     # 10 status semantics
     def statuses(self):
         cases = [("/definitely-missing/", 404), ("/docs/document/spec/%2e%2e/x.md", 400),
@@ -483,6 +543,7 @@ def main(argv):
     harness.historical(args.historical)
     harness.seo(catalog, args.historical)
     harness.statuses()
+    harness.tracking()
     harness.concurrency(args.concurrency)
     if args.slow_client:
         harness.slow_client()

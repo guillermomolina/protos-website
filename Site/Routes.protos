@@ -402,6 +402,22 @@ editorialPage: (worker, request, path) => {
     htmlPage(worker, request, 200, Pages.editorial(site.content[editorialRoutes[path]], path, catalog, revision))
 }
 
+// Campaign attribution never participates in page selection.
+trackingParameters: [
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id"
+]
+
+pageQueryNames: (admitted) => {
+    Arrays.filter(Http.queryNames(admitted), (name) => {
+        !Arrays.contains(trackingParameters, name)
+    })
+}
+
 filterAllowed: (value) => {
     if(value == null || value.size() < 1 || value.size() > 64) { ^false }
     valid: true
@@ -414,7 +430,7 @@ filterAllowed: (value) => {
 // /docs/live/: preserved family/filter selections; legacy family/path
 // selections redirect permanently to the canonical document.
 catalogPage: (worker, request, admitted) => {
-    names: Http.queryNames(admitted)
+    names: pageQueryNames(admitted)
     familyName: Http.queryValue(admitted, "family")
     if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, "/docs/live/") }
     if(names.size() == 0) { ^htmlPage(worker, request, 200, Pages.catalogPage(worker.catalog, worker.catalogState, "all", null)) }
@@ -554,14 +570,19 @@ dispatch: (worker, router, request) => {
         if(admitted.hasQuery) { ^Http.plainError(400, "Unexpected query") }
         ^asset
     }
+    hasPageQuery: admitted.hasQuery && pageQueryNames(admitted).size() > 0
     if(Arrays.contains(routedPaths, path)) {
-        if(admitted.hasQuery && path != "/docs/live/") { ^errorPage(worker, request, 400, path) }
+        if(!Arrays.contains(fixedPublicPaths, path)) {
+            if(admitted.hasQuery) { ^errorPage(worker, request, 400, path) }
+        } else {
+            if(hasPageQuery && path != "/docs/live/") { ^errorPage(worker, request, 400, path) }
+        }
         ^router(request)
     }
-    if(!admitted.trailingSlash && !admitted.hasQuery && Arrays.contains(fixedPublicPaths, path + "/")) {
+    if(!admitted.trailingSlash && !hasPageQuery && Arrays.contains(fixedPublicPaths, path + "/")) {
         ^Http.redirect(308, path + "/")
     }
-    if(admitted.hasQuery) { ^errorPage(worker, request, 400, path) }
+    if(hasPageQuery) { ^errorPage(worker, request, 400, path) }
     handled: variable(worker, request, admitted)
     if(handled != null) { ^handled }
     errorPage(worker, request, 404, path)
