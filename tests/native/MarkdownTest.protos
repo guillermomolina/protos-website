@@ -2,22 +2,24 @@
 // inert HTML, source fidelity and the complete-page boundary.
 
 Html: import("std:html")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 Text: import("../../Site/Text.protos")
 Markdown: import("../../Site/Markdown.protos")
 Render: import("../../Site/Render.protos")
 Config: import("../../Site/Config.protos")
 
 catalog: {
-    revision: A.repeat("a", 40)
-    treeSha: A.repeat("b", 40)
+    revision: Support.repeat("a", 40)
+    treeSha: Support.repeat("b", 40)
     entries: Array(
         {
             family: "spec"
             path: "spec/AGENTS.md"
             relative: "AGENTS.md"
             type: "blob"
-            blobSha: A.repeat("c", 40)
+            blobSha: Support.repeat("c", 40)
             size: 1
         },
         {
@@ -25,7 +27,7 @@ catalog: {
             path: "docs/guide/intro.md"
             relative: "intro.md"
             type: "blob"
-            blobSha: A.repeat("d", 40)
+            blobSha: Support.repeat("d", 40)
             size: 1
         }
     )
@@ -48,15 +50,20 @@ headingIds: (source) => {
 Arrays: import("std:collections/array")
 
 tests: [
-    ["headings, emphasis, tables and Protos fences", () => {
+    Test("headings, emphasis, tables and Protos fences", () => {
         out: html(lines("# Heading", "", "**Strong** and *emphasis*", "", "| A | B |", "| - | - |", "| 1 | 2 |", "", "```protos", "value: 1", "```"))
-        A.check(has(out, "<h1 id=\"heading\">Heading</h1>"), "h1 with id")
-        A.check(has(out, "<strong>Strong</strong>"), "strong")
-        A.check(has(out, "<em>emphasis</em>"), "em")
-        A.check(has(out, "<table>") && has(out, "<thead>") && has(out, "<tbody>"), "table sections")
-        A.check(has(out, "language-protos"), "protos code class")
-    }],
-    ["all block and inline kinds", () => {
+        // H1 with id.
+        Assertions.require(has(out, "<h1 id=\"heading\">Heading</h1>"))
+        // Strong.
+        Assertions.require(has(out, "<strong>Strong</strong>"))
+        // Em.
+        Assertions.require(has(out, "<em>emphasis</em>"))
+        // Table sections.
+        Assertions.require(has(out, "<table>") && has(out, "<thead>") && has(out, "<tbody>"))
+        // Protos code class.
+        Assertions.require(has(out, "language-protos"))
+    }),
+    Test("all block and inline kinds", () => {
         out: html(lines(
             "Para one", "soft", "hard  ", "break", "",
             "---", "",
@@ -70,61 +77,98 @@ tests: [
             "`span` ~~gone~~ <b>inline</b> ![alt text](https://example.com/x.png)",
             "",
             "| L | C | R |", "|:--|:-:|--:|", "| 1 | 2 | 3 |"))
-        A.check(has(out, "<hr"), "thematic break")
-        A.check(has(out, "<blockquote>"), "blockquote")
-        A.check(has(out, "<ol start=\"3\">"), "ordered start")
-        A.check(has(html(lines("- tight", "- list")), "<li>tight</li>"), "tight list")
-        A.check(has(html(lines("- loose", "", "- list")), "<li><p>loose</p></li>"), "loose list")
-        A.check(has(out, "type=\"checkbox\"") && has(out, "disabled"), "disabled task checkboxes")
-        A.check(has(out, "checked"), "completed task")
-        A.check(has(out, "<br"), "hard break")
-        A.check(has(out, "&lt;div&gt;block&lt;/div&gt;"), "inert html block")
-        A.check(has(out, "&lt;b&gt;inline&lt;/b&gt;"), "inert inline html")
-        A.check(has(out, "<code>span</code>"), "code span")
-        A.check(has(out, "<del>gone</del>"), "strikethrough")
-        A.check(has(out, "alt text") && !has(out, "<img"), "image as alt text")
-        A.check(has(out, "align=\"center\"") && has(out, "align=\"right\""), "alignments")
-    }],
-    ["nested lists", () => {
-        A.check(has(html(lines("- a", "  - b", "    - c")), "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>"), "nested")
-    }],
-    ["hostile HTML and unsafe schemes stay inert", () => {
+        // Thematic break.
+        Assertions.require(has(out, "<hr"))
+        // Blockquote.
+        Assertions.require(has(out, "<blockquote>"))
+        // Ordered start.
+        Assertions.require(has(out, "<ol start=\"3\">"))
+        // Tight list.
+        Assertions.require(has(html(lines("- tight", "- list")), "<li>tight</li>"))
+        // Loose list.
+        Assertions.require(has(html(lines("- loose", "", "- list")), "<li><p>loose</p></li>"))
+        // Disabled task checkboxes.
+        Assertions.require(has(out, "type=\"checkbox\"") && has(out, "disabled"))
+        // Completed task.
+        Assertions.require(has(out, "checked"))
+        // Hard break.
+        Assertions.require(has(out, "<br"))
+        // Inert html block.
+        Assertions.require(has(out, "&lt;div&gt;block&lt;/div&gt;"))
+        // Inert inline html.
+        Assertions.require(has(out, "&lt;b&gt;inline&lt;/b&gt;"))
+        // Code span.
+        Assertions.require(has(out, "<code>span</code>"))
+        // Strikethrough.
+        Assertions.require(has(out, "<del>gone</del>"))
+        // Image as alt text.
+        Assertions.require(has(out, "alt text") && !has(out, "<img"))
+        // Alignments.
+        Assertions.require(has(out, "align=\"center\"") && has(out, "align=\"right\""))
+    }),
+    Test("nested lists", () => {
+        // Nested.
+        Assertions.require(has(html(lines("- a", "  - b", "    - c")), "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>"))
+    }),
+    Test("hostile HTML and unsafe schemes stay inert", () => {
         out: html(lines("<script>alert(1)</script>", "", "<img src=\"x\" onerror=\"alert(1)\">", "", "[bad](javascript:alert(1))", "", "[data](data:text/html,x)"))
-        A.check(!has(out, "<script"), "no script element")
-        A.check(!has(out, "<img"), "no img element")
-        A.check(!has(out, "href=\"javascript:"), "javascript refused")
-        A.check(!has(out, "href=\"data:"), "data refused")
-        A.check(has(out, "bad"), "link text preserved")
-    }],
-    ["relative link resolution through std:uri", () => {
-        A.check(has(html("[Guide](../docs/guide/intro.md#start)"), "href=\"/docs/document/docs/guide/intro.md#start\""), "catalog route with fragment")
-        A.check(has(html("[License](../LICENSE.TXT)"), "https://github.com/guillermomolina/protos/blob/" + catalog.revision + "/LICENSE.TXT"), "exact-revision GitHub link")
-        A.check(!has(html("[Q](AGENTS.md?ref=main) [Up](../../../x.md) [P](a%2Fb.md)"), "<a "), "query, escape and percent refused")
-        A.check(has(html("[Official](https://example.com/docs)"), "href=\"https://example.com/docs\""), "https admitted")
-        A.check(!has(html("[Cred](https://user@example.com/)"), "<a "), "credentials refused")
-    }],
-    ["heading identities", () => {
+        // No script element.
+        Assertions.require(!has(out, "<script"))
+        // No img element.
+        Assertions.require(!has(out, "<img"))
+        // Javascript refused.
+        Assertions.require(!has(out, "href=\"javascript:"))
+        // Data refused.
+        Assertions.require(!has(out, "href=\"data:"))
+        // Link text preserved.
+        Assertions.require(has(out, "bad"))
+    }),
+    Test("relative link resolution through std:uri", () => {
+        // Catalog route with fragment.
+        Assertions.require(has(html("[Guide](../docs/guide/intro.md#start)"), "href=\"/docs/document/docs/guide/intro.md#start\""))
+        // Exact-revision GitHub link.
+        Assertions.require(has(html("[License](../LICENSE.TXT)"), "https://github.com/guillermomolina/protos/blob/" + catalog.revision + "/LICENSE.TXT"))
+        // Query, escape and percent refused.
+        Assertions.require(!has(html("[Q](AGENTS.md?ref=main) [Up](../../../x.md) [P](a%2Fb.md)"), "<a "))
+        // Https admitted.
+        Assertions.require(has(html("[Official](https://example.com/docs)"), "href=\"https://example.com/docs\""))
+        // Credentials refused.
+        Assertions.require(!has(html("[Cred](https://user@example.com/)"), "<a "))
+    }),
+    Test("heading identities", () => {
         ids: headingIds(lines("## Intro", "## Intro", "## What's `new`?", "## Año próximo", "## ¿Qué?", "## !!!"))
-        A.equal(ids[0], "intro", "first")
-        A.equal(ids[1], "intro-1", "collision")
-        A.equal(ids[2], "whats-new", "punctuation and code span")
-        A.equal(ids[3], "año-próximo", "non-ASCII preserved")
-        A.equal(ids[4], "¿qué", "non-ASCII punctuation preserved, ASCII punctuation dropped")
-        A.equal(ids[5], "section", "empty slug fallback")
-    }],
-    ["Unicode, CR and NUL presentation", () => {
-        A.check(has(html("line one\r\nline two"), "line one"), "CRLF source renders")
-        nul: A.decode(Array(97, 0, 98))
-        A.check(Text.contains(Markdown.presentText(nul), A.decode(Array(226, 144, 128))), "visible NUL replacement")
-        A.check(has(html("Año " + A.decode(Array(240, 159, 152, 128))), "Año"), "Unicode text")
-    }],
-    ["front matter is metadata, not content", () => {
+        // First.
+        Assertions.require(ids[0] == "intro")
+        // Collision.
+        Assertions.require(ids[1] == "intro-1")
+        // Punctuation and code span.
+        Assertions.require(ids[2] == "whats-new")
+        // Non-ASCII preserved.
+        Assertions.require(ids[3] == "año-próximo")
+        // Non-ASCII punctuation preserved, ASCII punctuation dropped.
+        Assertions.require(ids[4] == "¿qué")
+        // Empty slug fallback.
+        Assertions.require(ids[5] == "section")
+    }),
+    Test("Unicode, CR and NUL presentation", () => {
+        // CRLF source renders.
+        Assertions.require(has(html("line one\r\nline two"), "line one"))
+        nul: Support.decode(Array(97, 0, 98))
+        // Visible NUL replacement.
+        Assertions.require(Text.contains(Markdown.presentText(nul), Support.decode(Array(226, 144, 128))))
+        // Unicode text.
+        Assertions.require(has(html("Año " + Support.decode(Array(240, 159, 152, 128))), "Año"))
+    }),
+    Test("front matter is metadata, not content", () => {
         meta: Markdown.frontMatter("---\ntitle: \"T\"\ndescription: D\n---\n\n# Body\n")
-        A.equal(meta.title, "T", "title")
-        A.equal(meta.description, "D", "description")
-        A.check(!Text.contains(meta.body, "title:"), "body separated")
-    }],
-    ["large front matter preserves the complete body", () => {
+        // Title.
+        Assertions.require(meta.title == "T")
+        // Description.
+        Assertions.require(meta.description == "D")
+        // Body separated.
+        Assertions.require(!Text.contains(meta.body, "title:"))
+    }),
+    Test("large front matter preserves the complete body", () => {
         body: "\n# Año próximo\n\n" +
             Text.repeat("a", 147000) +
             "\u{feff}é漢\u{1f600}\r\n"
@@ -133,11 +177,14 @@ tests: [
 
         meta: Markdown.frontMatter(source)
 
-        A.equal(meta.title, "Título", "Unicode title")
-        A.equal(meta.description, "Descripción", "Unicode description")
-        A.equal(meta.body, body, "complete body preserved")
-    }],
-    ["Unicode heading links preserve original identities", () => {
+        // Unicode title.
+        Assertions.require(meta.title == "Título")
+        // Unicode description.
+        Assertions.require(meta.description == "Descripción")
+        // Complete body preserved.
+        Assertions.require(meta.body == body)
+    }),
+    Test("Unicode heading links preserve original identities", () => {
         source: lines(
             "## Intro",
             "## Año próximo",
@@ -154,47 +201,31 @@ tests: [
         article: Html.render(rendered.node)
         toc: Html.render(Render.toc(rendered.headings))
 
-        A.check(
-            has(article, "id=\"año-próximo\""),
-            "Unicode id preserved"
-        )
+        // Unicode id preserved.
+        Assertions.require(has(article, "id=\"año-próximo\""))
 
-        A.check(
-            has(article, "id=\"año-próximo-1\""),
-            "duplicate Unicode id preserved"
-        )
+        // Duplicate Unicode id preserved.
+        Assertions.require(has(article, "id=\"año-próximo-1\""))
 
-        A.check(
-            has(toc, "href=\"#intro\""),
-            "ASCII fragment unchanged"
-        )
+        // ASCII fragment unchanged.
+        Assertions.require(has(toc, "href=\"#intro\""))
 
-        A.check(
-            has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo\""),
-            "Unicode fragment encoded"
-        )
+        // Unicode fragment encoded.
+        Assertions.require(has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo\""))
 
-        A.check(
-            has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo-1\""),
-            "duplicate Unicode fragment encoded"
-        )
+        // Duplicate Unicode fragment encoded.
+        Assertions.require(has(toc, "href=\"#a%C3%B1o-pr%C3%B3ximo-1\""))
 
-        A.check(
-            has(toc, "href=\"#%C2%BFqu%C3%A9\""),
-            "Unicode punctuation encoded"
-        )
+        // Unicode punctuation encoded.
+        Assertions.require(has(toc, "href=\"#%C2%BFqu%C3%A9\""))
 
-        A.check(
-            has(toc, "href=\"#%F0%9F%98%80\""),
-            "supplementary scalar encoded"
-        )
+        // Supplementary scalar encoded.
+        Assertions.require(has(toc, "href=\"#%F0%9F%98%80\""))
 
-        A.check(
-            !has(toc, "href=\"#año"),
-            "no literal Unicode URI"
-        )
-    }],
-    ["complete-page bound and shell boundary", () => {
+        // No literal Unicode URI.
+        Assertions.require(!has(toc, "href=\"#año"))
+    }),
+    Test("complete-page bound and shell boundary", () => {
         shell: {
             headStart: "<!doctype html><html><head>"
             headEnd: "</head>"
@@ -209,17 +240,23 @@ tests: [
             body: Html.p("ok")
         }
         result: Render.page(shell, model)
-        A.check(result.ok, "page rendered")
+        // Page rendered.
+        Assertions.require(result.ok)
         text: Text.decodeUtf8(result.bytes)
-        A.check(!Text.contains(text, "<script>t"), "title escaped")
-        A.check(Text.contains(text, "https://www.protoslang.com/x/"), "fixed canonical origin")
+        // Title escaped.
+        Assertions.require(!Text.contains(text, "<script>t"))
+        // Fixed canonical origin.
+        Assertions.require(Text.contains(text, "https://www.protoslang.com/x/"))
         huge: {
             title: "t"
             description: "d"
             canonicalPath: "/x/"
             indexable: true
-            body: Html.p(A.repeat("x", Config.documents.maxPageBytes))
+            body: Html.p(Support.repeat("x", Config.documents.maxPageBytes))
         }
-        A.check(!Render.page(shell, huge).ok, "complete page limit enforced")
-    }]
+        // Complete page limit enforced.
+        Assertions.require(!Render.page(shell, huge).ok)
+    })
 ]
+
+tests.freeze()

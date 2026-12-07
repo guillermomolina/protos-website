@@ -1,0 +1,25 @@
+// Highlighting workload: identifiers, messages, closures and operators.
+// Comentario con acentos: año, pingüino, 漢字 y 😀.
+
+Arrays: import("std:collections/array")
+
+greeting: "Hola, señor — \"quoted\"\tand tab\n"
+unicode: "\u{1f600} 漢字 naïve café"
+limit: 1024 * 2 + 17 - (3 * 4)
+ratio: limit.div(8).mod(5)
+small: limit < 4096 && ratio >= 0
+
+counter: {
+    count: 0
+    increment: (step) => {
+        this.count = this.count + step
+        this
+    }
+}
+
+squares: Arrays.map(Array(1, 2, 3, 42), (value) => { value * value + 1 })
+total: squares.size()
+ok: total >= 4 && limit != 0 || false
+if(ok) { counter.increment(1).increment(2) } else { null }
+nested: ((limit + 3) * (ratio - 1)).div(2)
+labels: Arrays.filter(Array("alpha", "beta", "gamma"), (label) => { label.size() > 4 })

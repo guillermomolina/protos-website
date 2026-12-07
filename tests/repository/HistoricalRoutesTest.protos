@@ -1,0 +1,158 @@
+// Historical route audit contract (formerly the Python HistoricalRoutes
+// acceptance class). Reads tests/fixtures/historical-routes.json and
+// Site/LegacyRoutes.protos through the read-only repository filesystem:
+// `protos test --project . --group repository --fixtures .`
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Arrays: import("std:collections/array")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+R: import("./RepositorySupport.protos")
+
+fixtureName: "tests/fixtures/historical-routes.json"
+
+allowedDispositions: Array(
+    "canonical-document", "fixed-page", "family-index", "tutorial-index",
+    "published-api-module", "published-api-index", "retired"
+)
+
+publishedApiModules: Array(
+    Array("/reference/standard-library/api/math/integer/", "std:math/Integer"),
+    Array("/reference/standard-library/api/network/ipendpoints/", "std:network/IpEndpoints"),
+    Array("/reference/standard-library/api/cli/commandline/", "std:cli/CommandLine"),
+    Array("/reference/standard-library/api/text/latin1/", "std:text/Latin1"),
+    Array("/reference/standard-library/api/network/ipaddresses/", "std:network/IpAddresses"),
+    Array("/reference/standard-library/api/text/utf16be/", "std:text/UTF16BE"),
+    Array("/reference/standard-library/api/io/processstreams/", "std:io/ProcessStreams"),
+    Array("/reference/standard-library/api/collections/set/", "std:collections/Set"),
+    Array("/reference/standard-library/api/io/files/", "std:io/Files"),
+    Array("/reference/standard-library/api/collections/array/", "std:collections/Array"),
+    Array("/reference/standard-library/api/collections/identityset/", "std:collections/IdentitySet"),
+    Array("/reference/standard-library/api/csv/csv/", "std:csv/CSV"),
+    Array("/reference/standard-library/api/crypto/sha256/", "std:crypto/SHA256"),
+    Array("/reference/standard-library/api/uri/", "std:uri")
+)
+
+// Suffixes equivalent to the former `/core/u?int(8|16|32|64)/$` pattern.
+fixedWidthIntegerSuffixes: Array(
+    "/core/int8/", "/core/int16/", "/core/int32/", "/core/int64/",
+    "/core/uint8/", "/core/uint16/", "/core/uint32/", "/core/uint64/"
+)
+
+// Route records with plain String/Integer values; target is null when the
+// fixture holds JSON null.
+routes: (filesystem) => {
+    root: R.readJson(filesystem, fixtureName)
+    // Historical route fixture parsed.
+    Assertions.require(root != null)
+    nodes: Json.itemsField(root, "routes")
+    // Route array present.
+    Assertions.require(nodes != null)
+    Arrays.map(nodes, (node) => {
+        targetNode: Json.field(node, "target")
+        {
+            url: Json.stringField(node, "url")
+            originalClassification: Json.stringField(node, "originalClassification")
+            disposition: Json.stringField(node, "disposition")
+            target: if(Json.isNull(targetNode)) { null } else { Json.string(targetNode) }
+            expectedStatus: Json.integerField(node, "expectedStatus", 100, 599)
+        }
+    })
+}
+
+withDisposition: (all, disposition) => {
+    Arrays.filter(all, (route) => { route.disposition == disposition })
+}
+
+tests: [
+    Test("counts", (environment) => {
+        all: routes(environment.filesystem)
+        // 123 historical routes.
+        Assertions.require(all.size() == 123)
+
+        distinct: Map()
+        counts: Map()
+        for(route in all) {
+            distinct[route.url] = true
+            name: route.originalClassification
+            counts[name] = counts.atIfAbsent(name, () => { 0 }) + 1
+        }
+        // 123 distinct URLs.
+        Assertions.require(distinct.size() == 123)
+        // Exactly two original classifications.
+        Assertions.require(counts.size() == 2)
+        // 13 originally not found.
+        Assertions.require(counts.atIfAbsent("not-found", () => { 0 }) == 13)
+        // 110 originally crawled but not indexed.
+        Assertions.require(counts.atIfAbsent("crawled-not-indexed", () => { 0 }) == 110)
+    }),
+    Test("explicit dispositions", (environment) => {
+        for(route in routes(environment.filesystem)) {
+            // Allowed disposition for <route.url>.
+            Assertions.require(Arrays.contains(allowedDispositions, route.disposition))
+            if(route.disposition != "retired") {
+                // Non-retired route <route.url> has a target.
+                Assertions.require(route.target != null && route.target.size() > 0)
+            }
+        }
+    }),
+    Test("registry parity", (environment) => {
+        fs: environment.filesystem
+        registry: R.readText(fs, "Site/LegacyRoutes.protos")
+        for(route in routes(fs)) {
+            if(route.disposition != "fixed-page") {
+                target: if(route.target == null) { "null" } else { "\"" + route.target + "\"" }
+                entry: "\"" + route.url + "\": [\"" + route.disposition + "\", " + target + "]"
+                // Registry entry for <route.url>.
+                Assertions.require(Text.contains(registry, entry))
+            }
+        }
+    }),
+    Test("published api historical contract", (environment) => {
+        modules: withDisposition(routes(environment.filesystem), "published-api-module")
+        // Exactly 14 historical published API modules.
+        Assertions.require(modules.size() == 14)
+
+        expected: Map()
+        for(pair in publishedApiModules) {
+            expected[pair[0]] = pair[1]
+        }
+        // Fourteen distinct expected mappings.
+        Assertions.require(expected.size() == 14)
+
+        for(route in modules) {
+            // Exact mapping for <route.url>.
+            Assertions.require(expected.containsKey(route.url))
+            Assertions.require(expected[route.url] == route.target)
+            // Expected HTTP 200.
+            Assertions.require(route.expectedStatus == 200)
+            // Canonical target construction.
+            Assertions.require(
+                route.url ==
+                    "/reference/standard-library/api/" +
+                    Text.lowerAscii(Text.slice(route.target, 4, route.target.size())) + "/"
+            )
+        }
+    }),
+    Test("retired routes", (environment) => {
+        retired: Arrays.map(
+            withDisposition(routes(environment.filesystem), "retired"),
+            (route) => { route.url }
+        )
+        // Nine retired routes.
+        Assertions.require(retired.size() == 9)
+        // Retired PERF006 news route.
+        Assertions.require(Arrays.contains(retired, "/community/news/2026-09-13-perf006-complete/"))
+
+        integers: Arrays.filter(retired, (url) => {
+            Arrays.filter(fixedWidthIntegerSuffixes, (suffix) => {
+                Text.endsWith(url, suffix)
+            }).size() > 0
+        })
+        // Eight retired fixed-width integer routes.
+        Assertions.require(integers.size() == 8)
+    })
+]
+
+tests.freeze()

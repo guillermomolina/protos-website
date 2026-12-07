@@ -2,7 +2,9 @@
 
 Arrays: import("std:collections/array")
 JSON: import("std:json/json")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 Acc: import("../../Site/ArrayAccumulator.protos")
 Text: import("../../Site/Text.protos")
 Json: import("../../Site/Json.protos")
@@ -17,27 +19,43 @@ accumulate: (count) => {
     Acc.finish(acc)
 }
 
-bom: A.decode(Array(239, 187, 191))
-replacementChar: A.decode(Array(239, 191, 189))
-emoji: A.decode(Array(240, 159, 152, 128))
+bom: Support.decode(Array(239, 187, 191))
+replacementChar: Support.decode(Array(239, 191, 189))
+emoji: Support.decode(Array(240, 159, 152, 128))
+
+// Optional Error payload inspection used by the Error-payload Case: never
+// assume that Error owns these slots.
+diagnostic: (failure, name) => {
+    for(slot in failure.slotNames()) {
+        if(slot == name) {
+            value: failure.slotValue(name)
+            ^if(String.recognizes(value)) { value } else { null }
+        }
+    }
+    null
+}
 
 tests: [
-    ["accumulator: empty, singleton and merge boundaries", () => {
-        A.equal(Acc.finish(Acc.create()).size(), 0, "empty")
-        A.equal(accumulate(1)[0], 0, "singleton")
+    Test("accumulator: empty, singleton and merge boundaries", () => {
+        // Empty.
+        Assertions.require(Acc.finish(Acc.create()).size() == 0)
+        // Singleton.
+        Assertions.require(accumulate(1)[0] == 0)
         Array(2, 3, 4, 7, 8, 9, 16, 17, 100).each((count) => {
             values: accumulate(count)
-            A.equal(values.size(), count, "size across merge levels")
+            // Size across merge levels.
+            Assertions.require(values.size() == count)
             ordered: true
             index: 0
             while(index < count) {
                 if(values[index] != index) { ordered = false }
                 index = index + 1
             }
-            A.check(ordered, "insertion order preserved")
+            // Insertion order preserved.
+            Assertions.require(ordered)
         })
-    }],
-    ["accumulator: references and snapshots", () => {
+    }),
+    Test("accumulator: references and snapshots", () => {
         record: {
             value: 1
         }
@@ -46,27 +64,42 @@ tests: [
         first: Acc.finish(acc)
         Acc.append(acc, record)
         second: Acc.finish(acc)
-        A.equal(first.size(), 1, "earlier snapshot unchanged")
-        A.equal(second.size(), 2, "later snapshot")
+        // Earlier snapshot unchanged.
+        Assertions.require(first.size() == 1)
+        // Later snapshot.
+        Assertions.require(second.size() == 2)
         record.value = 2
-        A.equal(second[1].value, 2, "same object reference")
-    }],
-    ["text: slicing, searching and Unicode", () => {
-        A.equal(Text.slice("", 0, 0), "", "empty slice")
-        A.check(A.signals(() => { Text.slice("ab", 1, 3) }), "out of range slice signals")
+        // Same object reference.
+        Assertions.require(second[1].value == 2)
+    }),
+    Test("text: slicing, searching and Unicode", () => {
+        // Empty slice.
+        Assertions.require(Text.slice("", 0, 0) == "")
+        // Out of range slice signals.
+        Assertions.signals(Error, () => { Text.slice("ab", 1, 3) })
         mixed: "a" + emoji + "b"
-        A.equal(mixed.size(), 3, "scalar size")
-        A.equal(Text.slice(mixed, 1, 2), emoji, "supplementary scalar preserved")
-        A.equal(Text.slice(bom + "x", 0, 1), bom, "initial U+FEFF preserved by slice")
-        A.equal(Text.slice("a" + replacementChar, 1, 2), replacementChar, "U+FFFD preserved")
-        A.equal(Text.indexOf("abcabc", "c", 3), 5, "search from start")
-        A.equal(Text.indexOf("abc", "z", 0), 0 - 1, "absent")
-        A.equal(Text.indexOf("abc", "", 1), 1, "empty needle")
-        A.check(!Text.startsWith("ab", "abc"), "prefix longer than source")
-        A.check(!Text.endsWith("ab", "zab"), "suffix longer than source")
-        A.check(Text.endsWith("abc", "bc"), "suffix")
-    }],
-    ["text: single pass slice preserves every scalar boundary", () => {
+        // Scalar size.
+        Assertions.require(mixed.size() == 3)
+        // Supplementary scalar preserved.
+        Assertions.require(Text.slice(mixed, 1, 2) == emoji)
+        // Initial U+FEFF preserved by slice.
+        Assertions.require(Text.slice(bom + "x", 0, 1) == bom)
+        // U+FFFD preserved.
+        Assertions.require(Text.slice("a" + replacementChar, 1, 2) == replacementChar)
+        // Search from start.
+        Assertions.require(Text.indexOf("abcabc", "c", 3) == 5)
+        // Absent.
+        Assertions.require(Text.indexOf("abc", "z", 0) == (0 - 1))
+        // Empty needle.
+        Assertions.require(Text.indexOf("abc", "", 1) == 1)
+        // Prefix longer than source.
+        Assertions.require(!Text.startsWith("ab", "abc"))
+        // Suffix longer than source.
+        Assertions.require(!Text.endsWith("ab", "zab"))
+        // Suffix.
+        Assertions.require(Text.endsWith("abc", "bc"))
+    }),
+    Test("text: single pass slice preserves every scalar boundary", () => {
         source: bom + "Aé漢" + emoji + replacementChar + "\r\n"
 
         for(start in Array(0, 1, 2, 3, 4, 5, 6, 7, 8)) {
@@ -81,55 +114,65 @@ tests: [
                     index = index + 1
                 }
 
-                A.equal(
-                    Text.slice(source, start, end),
-                    expected,
-                    "exact scalar range"
-                )
+                // Exact scalar range.
+                Assertions.require(Text.slice(source, start, end) == expected)
 
                 end = end + 1
             }
         }
 
-        A.check(
-            A.signals(() => { Text.slice(source, 0 - 1, 1) }),
-            "negative start"
-        )
-        A.check(
-            A.signals(() => { Text.slice(source, 2, 1) }),
-            "inverted range"
-        )
-        A.check(
-            A.signals(() => {
-                Text.slice(source, 0, source.size() + 1)
-            }),
-            "end outside source"
-        )
-    }],
-    ["text: split, join, replace and trimming", () => {
+        // Negative start.
+        Assertions.signals(Error, () => { Text.slice(source, 0 - 1, 1) })
+        // Inverted range.
+        Assertions.signals(Error, () => { Text.slice(source, 2, 1) })
+        // End outside source.
+        Assertions.signals(Error, () => {
+            Text.slice(source, 0, source.size() + 1)
+        })
+    }),
+    Test("text: split, join, replace and trimming", () => {
         fields: Text.split(",a,,b,", ",")
-        A.equal(fields.size(), 5, "empty leading, interior and trailing fields")
-        A.equal(fields[0], "", "leading")
-        A.equal(fields[2], "", "interior")
-        A.equal(Text.join(fields, ","), ",a,,b,", "join inverse")
-        A.check(A.signals(() => { Text.split("a", "") }), "empty delimiter rejected")
-        A.equal(Text.replaceAll("aaa", "aa", "b"), "ba", "non-overlapping")
-        A.check(A.signals(() => { Text.replaceAll("a", "", "b") }), "empty needle rejected")
-        A.equal(Text.trimAscii(" \t\r\nx y\n"), "x y", "ASCII whitespace")
-        A.equal(Text.trimAscii(replacementChar), replacementChar, "non-ASCII kept")
-        A.equal(Text.lowerAscii("ÀBc-Z"), "Àbc-z", "ASCII-only lowering")
-        A.equal(Text.repeat("ab", 3), "ababab", "repeat")
+        // Empty leading, interior and trailing fields.
+        Assertions.require(fields.size() == 5)
+        // Leading.
+        Assertions.require(fields[0] == "")
+        // Interior.
+        Assertions.require(fields[2] == "")
+        // Join inverse.
+        Assertions.require(Text.join(fields, ",") == ",a,,b,")
+        // Empty delimiter rejected.
+        Assertions.signals(Error, () => { Text.split("a", "") })
+        // Non-overlapping.
+        Assertions.require(Text.replaceAll("aaa", "aa", "b") == "ba")
+        // Empty needle rejected.
+        Assertions.signals(Error, () => { Text.replaceAll("a", "", "b") })
+        // ASCII whitespace.
+        Assertions.require(Text.trimAscii(" \t\r\nx y\n") == "x y")
+        // Non-ASCII kept.
+        Assertions.require(Text.trimAscii(replacementChar) == replacementChar)
+        // ASCII-only lowering.
+        Assertions.require(Text.lowerAscii("ÀBc-Z") == "Àbc-z")
+        // Repeat.
+        Assertions.require(Text.repeat("ab", 3) == "ababab")
         crlf: "a\r\nb\rc\n"
-        A.equal(Text.split(crlf, "\r\n").size(), 2, "CRLF preserved as text")
-    }],
-    ["text: decimal, parsing and hexadecimal", () => {
-        A.equal(Text.decimal(0), "0", "zero")
-        A.equal(Text.decimal(0 - 42), "-42", "negative")
-        A.equal(Text.decimal(9007199254740993), "9007199254740993", "large Integer")
-        A.equal(Text.parseUnsignedDecimal("120", null), 120, "digits")
-        A.check(Text.parseUnsignedDecimal("12a", null) == null, "malformed")
-        A.check(Text.parseUnsignedDecimal("", null) == null, "empty")
-        A.check(Text.parseUnsignedDecimal("1000", 999) == null, "bound enforced while parsing")
+        // CRLF preserved as text.
+        Assertions.require(Text.split(crlf, "\r\n").size() == 2)
+    }),
+    Test("text: decimal, parsing and hexadecimal", () => {
+        // Zero.
+        Assertions.require(Text.decimal(0) == "0")
+        // Negative.
+        Assertions.require(Text.decimal(0 - 42) == "-42")
+        // Large Integer.
+        Assertions.require(Text.decimal(9007199254740993) == "9007199254740993")
+        // Digits.
+        Assertions.require(Text.parseUnsignedDecimal("120", null) == 120)
+        // Malformed.
+        Assertions.require(Text.parseUnsignedDecimal("12a", null) == null)
+        // Empty.
+        Assertions.require(Text.parseUnsignedDecimal("", null) == null)
+        // Bound enforced while parsing.
+        Assertions.require(Text.parseUnsignedDecimal("1000", 999) == null)
         all: Encoding.Latin1.encode("")
         octet: 0
         while(octet < 256) {
@@ -137,60 +180,93 @@ tests: [
             octet = octet + 1
         }
         hex: Text.hexadecimal(all)
-        A.equal(hex.size(), 512, "two digits per octet")
-        A.equal(Text.slice(hex, 0, 4), "0001", "low octets")
-        A.equal(Text.slice(hex, 508, 512), "feff", "high octets")
-        A.equal(Text.sha256Hex(Encoding.Latin1.encode("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of empty Bytes")
-    }],
-    ["UTF-8 boundaries", () => {
-        A.check(Text.decodeUtf8(A.bytes(Array(255, 254))) == null, "malformed rejected")
-        A.equal(Text.decodeUtf8(A.bytes(Array(239, 191, 189))), replacementChar, "legitimate U+FFFD")
-        A.equal(Text.decodeUtf8(A.bytes(Array(239, 187, 191, 120))), "x", "format policy consumes BOM")
-        A.equal(Text.decodeExact(A.bytes(Array(239, 187, 191, 120))), bom + "x", "source fidelity keeps BOM")
-        A.equal(Text.utf16Units(emoji), 2, "UTF-16 units")
-    }],
-    ["JSON numeric node shape and exact integers", () => {
-        A.equal(Json.integer(JSON.number(12, 2), 0, 100000), 1200, "positive exponent")
-        A.equal(Json.integer(JSON.number(1200, 0 - 2), 0, 100), 12, "negative exponent by exact division")
-        A.check(Json.integer(JSON.number(125, 0 - 1), 0, 100) == null, "non-integral")
-        A.equal(Json.integer(JSON.number(0 - 50, 0 - 1), 0 - 10, 10), 0 - 5, "negative result admitted")
-        A.check(Json.integer(JSON.number(1, 18), 0, 1000) == null, "magnitude bound")
+        // Two digits per octet.
+        Assertions.require(hex.size() == 512)
+        // Low octets.
+        Assertions.require(Text.slice(hex, 0, 4) == "0001")
+        // High octets.
+        Assertions.require(Text.slice(hex, 508, 512) == "feff")
+        // SHA-256 of empty Bytes.
+        Assertions.require(
+            Text.sha256Hex(Encoding.Latin1.encode("")) ==
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        )
+    }),
+    Test("UTF-8 boundaries", () => {
+        // Malformed rejected.
+        Assertions.require(Text.decodeUtf8(Support.bytes(Array(255, 254))) == null)
+        // Legitimate U+FFFD.
+        Assertions.require(Text.decodeUtf8(Support.bytes(Array(239, 191, 189))) == replacementChar)
+        // Format policy consumes BOM.
+        Assertions.require(Text.decodeUtf8(Support.bytes(Array(239, 187, 191, 120))) == "x")
+        // Source fidelity keeps BOM.
+        Assertions.require(Text.decodeExact(Support.bytes(Array(239, 187, 191, 120))) == (bom + "x"))
+        // UTF-16 units.
+        Assertions.require(Text.utf16Units(emoji) == 2)
+    }),
+    Test("JSON numeric node shape and exact integers", () => {
+        // Positive exponent.
+        Assertions.require(Json.integer(JSON.number(12, 2), 0, 100000) == 1200)
+        // Negative exponent by exact division.
+        Assertions.require(Json.integer(JSON.number(1200, 0 - 2), 0, 100) == 12)
+        // Non-integral.
+        Assertions.require(Json.integer(JSON.number(125, 0 - 1), 0, 100) == null)
+        // Negative result admitted.
+        Assertions.require(Json.integer(JSON.number(0 - 50, 0 - 1), 0 - 10, 10) == (0 - 5))
+        // Magnitude bound.
+        Assertions.require(Json.integer(JSON.number(1, 18), 0, 1000) == null)
         node: JSON.parse("{\"present\":null}")
-        A.check(Json.isNull(Json.field(node, "present")), "present null")
-        A.check(Json.field(node, "absent") == null, "absent field")
-    }],
-    ["Map contracts", () => {
+        // Present null.
+        Assertions.require(Json.isNull(Json.field(node, "present")))
+        // Absent field.
+        Assertions.require(Json.field(node, "absent") == null)
+    }),
+    Test("Map contracts", () => {
         map: Map()
-        A.check(A.signals(() => { map["missing"] }), "missing key signals")
-        A.equal(map.atIfAbsent("missing", () => { 7 }), 7, "atIfAbsent")
+        // Missing key signals.
+        Assertions.signals(Error, () => { map["missing"] })
+        // atIfAbsent.
+        Assertions.require(map.atIfAbsent("missing", () => { 7 }) == 7)
         map["k"] = 1
         map.remove("k")
-        A.check(!map.containsKey("k"), "remove")
-    }],
-    ["errors without a message slot are failures", () => {
-        A.check(A.signals(() => { Error().signal() }), "bare Error signaled")
+        // Remove.
+        Assertions.require(!map.containsKey("k"))
+    }),
+    Test("errors without a message slot are failures", () => {
+        // Bare Error signaled.
+        Assertions.signals(Error, () => { Error().signal() })
 
         bare: Error()
-        A.check(A.diagnostic(bare, "message") == null, "absent message")
-        A.check(A.diagnostic(bare, "kind") == null, "absent kind")
+        // Absent message.
+        Assertions.require(diagnostic(bare, "message") == null)
+        // Absent kind.
+        Assertions.require(diagnostic(bare, "kind") == null)
 
         labelled: Error {
             message: "test failure"
             kind: "fixture"
         }
 
-        A.equal(A.diagnostic(labelled, "message"), "test failure", "message")
-        A.equal(A.diagnostic(labelled, "kind"), "fixture", "kind")
+        // Message.
+        Assertions.require(diagnostic(labelled, "message") == "test failure")
+        // Kind.
+        Assertions.require(diagnostic(labelled, "kind") == "fixture")
 
         numeric: Error { message: 42 }
-        A.check(A.diagnostic(numeric, "message") == null, "non-String payload")
+        // Non-String payload.
+        Assertions.require(diagnostic(numeric, "message") == null)
 
-    }],
-    ["Arrays copy operations", () => {
+    }),
+    Test("Arrays copy operations", () => {
         values: Array(3, 1, 2)
         sorted: Arrays.sort(values, (left, right) => { left < right })
-        A.equal(sorted[0], 1, "sorted copy")
-        A.equal(values[0], 3, "source unchanged")
-        A.equal(Arrays.append(values, 4).size(), 4, "append copy")
-    }]
+        // Sorted copy.
+        Assertions.require(sorted[0] == 1)
+        // Source unchanged.
+        Assertions.require(values[0] == 3)
+        // Append copy.
+        Assertions.require(Arrays.append(values, 4).size() == 4)
+    })
 ]
+
+tests.freeze()

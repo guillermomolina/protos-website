@@ -1,0 +1,41 @@
+// Elapsed-time and output helpers for the `performance` test group.
+//
+// Timing and output come only from the Case environment
+// (`--allow-timing`, captured stdout shown with `--show-output`). There is
+// no scheduling, repetition, calibration, warmup, statistics or threshold
+// policy here. This source is not registered in tests.toml.
+
+Text: import("../../Site/Text.protos")
+
+writeLine: (environment, line) => {
+    TextWriter(environment.stdout, Encoding.UTF8).writeLine(line).value()
+    null
+}
+
+// Runs `operation` once; answers { result, elapsed } without reporting, so
+// contiguous phases can be timed back to back and reported afterwards.
+time: (environment, operation) => {
+    started: environment.timing.monotonicNanoseconds()
+    result: operation()
+    elapsed: environment.timing.monotonicNanoseconds() - started
+    {
+        result: result
+        elapsed: elapsed
+    }
+}
+
+// One reported phase line; the measured interval excludes reporting.
+report: (environment, phase, elapsed) => {
+    writeLine(environment, "phase=" + phase + " elapsed_ns=" + Text.decimal(elapsed))
+}
+
+measure: (environment, phase, operation) => {
+    timed: time(environment, operation)
+    report(environment, phase, timed.elapsed)
+    timed.result
+}
+
+// Named numeric workload dimension, written as `name=value`.
+dimension: (environment, name, value) => {
+    writeLine(environment, name + "=" + Text.decimal(value))
+}

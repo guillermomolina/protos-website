@@ -1,0 +1,178 @@
+// Markdown front matter, CommonMark/GFM parsing, projection and combined
+// rendering through the Standard Library parser and the website production
+// projection (Site/Markdown.protos).
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Html: import("std:html")
+Markdown: import("std:markdown")
+Text: import("../../Site/Text.protos")
+Acc: import("../../Site/ArrayAccumulator.protos")
+WebsiteMarkdown: import("../../Site/Markdown.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+revision: Fixtures.revisionFor(9)
+profile: "commonmark-0.31.2-gfm-extensions"
+
+parse: (source) => {
+    Markdown.parse(source, profile: profile, positions: false)
+}
+
+freshContext: (fixture) => {
+    WebsiteMarkdown.makeContext(
+        Fixtures.documentPath, revision,
+        Fixtures.markdownCatalog(revision, Encoding.UTF8.encode(fixture.body).size())
+    )
+}
+
+htmlOf: (node) => { Html.render(node, limits: %{ "maxOutputBytes": 4194304 }) }
+
+// Heading identities: h1, then per section a unique heading and a repeated
+// "Overview" heading disambiguated in order.
+requireHeadings: (fixture, headings) => {
+    Assertions.require(headings.size() == 1 + 2 * fixture.sections)
+    Assertions.require(headings[0].id == "synthetic-performance-document")
+    index: 0
+    while(index < fixture.sections) {
+        unique: headings[1 + 2 * index]
+        repeated: headings[2 + 2 * index]
+        // Unique section heading identity.
+        Assertions.require(unique.id == "section-" + Text.decimal(index) + "-" + Fixtures.stem(index))
+        // Duplicate-heading disambiguation.
+        expected: if(index == 0) { "overview" } else { "overview-" + Text.decimal(index) }
+        Assertions.require(repeated.id == expected)
+        index = index + 1
+    }
+}
+
+// Semantic checks of the projected HTML.
+requireHtml: (fixture, html) => {
+    // Beginning, middle and end markers.
+    Assertions.require(Text.contains(html, Fixtures.markerBegin))
+    Assertions.require(Text.contains(html, Fixtures.markerMiddle))
+    Assertions.require(Text.contains(html, Fixtures.markerEnd))
+    // Unicode preservation.
+    Assertions.require(Text.contains(html, "Año próximo — naïve café, 漢字 and \u{1f600}"))
+    // Tables.
+    Assertions.require(Text.contains(html, "<table>"))
+    Assertions.require(Text.contains(html, "align=\"right\""))
+    Assertions.require(Text.contains(html, "align=\"center\""))
+    // Task lists.
+    Assertions.require(Text.contains(html, "task-list-item"))
+    Assertions.require(Text.contains(html, "type=\"checkbox\""))
+    Assertions.require(Text.contains(html, "checked"))
+    // Nested lists and blockquotes.
+    Assertions.require(Text.contains(html, "<ul>"))
+    Assertions.require(Text.contains(html, "<ol>"))
+    Assertions.require(Text.contains(html, "<blockquote>"))
+    // Safe links: catalog route, absolute link and autolink.
+    Assertions.require(Text.contains(html, "href=\"/docs/document/docs/guide/intro.md#start\""))
+    Assertions.require(Text.contains(html, "href=\"https://example.com/docs/0\""))
+    Assertions.require(Text.contains(html, "href=\"https://example.org/section/0\""))
+    // Unsafe schemes stay inert.
+    Assertions.require(!Text.contains(html, "href=\"javascript:"))
+    Assertions.require(!Text.contains(html, "href=\"data:"))
+    Assertions.require(Text.contains(html, "script link"))
+    // Raw HTML stays inert text.
+    Assertions.require(!Text.contains(html, "<script"))
+    Assertions.require(!Text.contains(html, "<div class=\"raw\""))
+    Assertions.require(Text.contains(html, "&lt;script&gt;alert("))
+    Assertions.require(Text.contains(html, "inert-html"))
+    // Protos fences are highlighted within the production budget.
+    Assertions.require(Text.contains(html, "code-block highlighted"))
+}
+
+parseCase: (environment, fixture) => {
+    body: fixture.body
+    tree: M.measure(environment, "markdown_parse", () => { parse(body) })
+
+    M.dimension(environment, "source_bytes", Encoding.UTF8.encode(body).size())
+    M.dimension(environment, "source_scalars", body.size())
+    M.dimension(environment, "sections", fixture.sections)
+
+    // A parsed document tree.
+    Assertions.require(tree != null)
+    Assertions.require(tree.kind == "document")
+
+    // Semantic verification outside the measured interval.
+    projectionContext: freshContext(fixture)
+    html: htmlOf(WebsiteMarkdown.project(tree, projectionContext, false))
+    headings: Acc.finish(projectionContext.headings)
+    M.dimension(environment, "headings", headings.size())
+    requireHeadings(fixture, headings)
+    requireHtml(fixture, html)
+}
+
+tests: [
+    Test("markdown: large front matter extraction", (environment) => {
+        fixture: Fixtures.largeFrontMatter()
+        source: fixture.source
+
+        meta: M.measure(environment, "front_matter", () => {
+            WebsiteMarkdown.frontMatter(source)
+        })
+
+        M.dimension(environment, "source_bytes", Encoding.UTF8.encode(source).size())
+        M.dimension(environment, "source_scalars", source.size())
+
+        // Exact title and description.
+        Assertions.require(meta.title == fixture.title)
+        Assertions.require(meta.description == fixture.description)
+        // Exact retained body: Unicode, supplementary scalars, U+FEFF and CRLF.
+        Assertions.require(meta.body == fixture.body)
+        Assertions.require(Text.endsWith(meta.body, "\u{feff}é漢\u{1f600}\r\n"))
+    }),
+    Test("markdown: small CommonMark/GFM parse", (environment) => {
+        parseCase(environment, Fixtures.smallMarkdown())
+    }),
+    Test("markdown: large CommonMark/GFM parse", (environment) => {
+        fixture: Fixtures.largeMarkdown()
+        bytes: Encoding.UTF8.encode(fixture.source).size()
+        // Representative large document (about 110-150 KB).
+        Assertions.require(bytes >= 110000)
+        Assertions.require(bytes <= 150000)
+        // Front matter is separated before parsing (outside the interval).
+        meta: WebsiteMarkdown.frontMatter(fixture.source)
+        Assertions.require(meta.title == fixture.title)
+        Assertions.require(meta.description == fixture.description)
+        Assertions.require(meta.body == fixture.body)
+        parseCase(environment, fixture)
+    }),
+    Test("markdown: projection of a parsed tree", (environment) => {
+        fixture: Fixtures.largeMarkdown()
+        // Parsed before the projection timer starts.
+        tree: parse(fixture.body)
+        // A fresh production projectionContext; never reused between projections.
+        projectionContext: freshContext(fixture)
+
+        node: M.measure(environment, "markdown_project", () => {
+            WebsiteMarkdown.project(tree, projectionContext, false)
+        })
+
+        headings: Acc.finish(projectionContext.headings)
+        html: htmlOf(node)
+        M.dimension(environment, "headings", headings.size())
+        M.dimension(environment, "html_bytes", Encoding.UTF8.encode(html).size())
+        requireHeadings(fixture, headings)
+        requireHtml(fixture, html)
+    }),
+    Test("markdown: combined website rendering", (environment) => {
+        fixture: Fixtures.largeMarkdown()
+        projectionContext: freshContext(fixture)
+        body: fixture.body
+
+        rendered: M.measure(environment, "markdown_render", () => {
+            WebsiteMarkdown.render(body, projectionContext)
+        })
+
+        html: htmlOf(rendered.node)
+        M.dimension(environment, "source_bytes", Encoding.UTF8.encode(body).size())
+        M.dimension(environment, "headings", rendered.headings.size())
+        M.dimension(environment, "html_bytes", Encoding.UTF8.encode(html).size())
+        requireHeadings(fixture, rendered.headings)
+        requireHtml(fixture, html)
+    })
+]
+
+tests.freeze()

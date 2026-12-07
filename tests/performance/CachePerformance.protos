@@ -1,0 +1,179 @@
+// Representation cache operations through the website production cache
+// (Site/Cache.protos). Freshness and expiry use deterministic logical
+// timestamps; real monotonic Timing only measures the operations.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Text: import("../../Site/Text.protos")
+Config: import("../../Site/Config.protos")
+Cache: import("../../Site/Cache.protos")
+Acc: import("../../Site/ArrayAccumulator.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+fresh: Config.caches.freshNanoseconds
+retention: Config.caches.maxStaleNanoseconds
+
+payloadBytes: 1024
+operations: 2000
+
+keyFor: (index) => { "html:/docs/document/spec/" + Fixtures.pad(index, 5) + ".md" }
+identityFor: (index) => { Fixtures.blobSha(index) }
+
+indexed: (count, build) => {
+    acc: Acc.create()
+    index: 0
+    while(index < count) {
+        Acc.append(acc, build(index))
+        index = index + 1
+    }
+    Acc.finish(acc)
+}
+
+// Deterministic representation records: keys, content identities and
+// payloads are all constructed before any measured interval.
+records: (count) => {
+    filler: Text.repeat("x", payloadBytes - 16)
+    indexed(count, (index) => {
+        bytes: Encoding.UTF8.encode(Fixtures.pad(index, 16) + filler)
+        {
+            key: keyFor(index)
+            identity: identityFor(index)
+            payload: bytes
+            cost: bytes.size()
+        }
+    })
+}
+
+// Only cache operations run inside the measured interval.
+insertAll: (cache, records, now) => {
+    retained: 0
+
+    for(record in records) {
+        if(cache.insert(
+            record.key,
+            null,
+            record.identity,
+            record.payload,
+            record.cost,
+            now,
+            fresh,
+            retention
+        )) {
+            retained = retained + 1
+        }
+    }
+
+    retained
+}
+
+// Retained entry with its exact key, identity, payload and cost.
+requireRetained: (cache, record) => {
+    Assertions.require(cache.entries.containsKey(record.key))
+    entry: cache.entries[record.key]
+    Assertions.require(entry.identity == record.identity)
+    Assertions.require(entry.payload === record.payload)
+    Assertions.require(entry.cost == record.cost)
+}
+
+reportCache: (environment, cache, count) => {
+    M.dimension(environment, "operations", count)
+    M.dimension(environment, "payload_bytes", payloadBytes)
+    M.dimension(environment, "cache_entries", cache.size())
+    M.dimension(environment, "retained_bytes", cache.totalBytes)
+}
+
+tests: [
+    Test("cache: representation insertion", (environment) => {
+        values: records(operations)
+        cache: Cache.makeCache("perf-insert", operations * payloadBytes, operations)
+
+        retained: M.measure(environment, "cache_insert", () => { insertAll(cache, values, 0) })
+
+        reportCache(environment, cache, operations)
+        // Every insertion retained within both budgets.
+        Assertions.require(retained == operations)
+        Assertions.require(cache.size() == operations)
+        Assertions.require(cache.totalBytes == operations * payloadBytes)
+        // Retained identities and payloads preserved.
+        for(index in Array(0, operations.div(2), operations - 1)) {
+            requireRetained(cache, values[index])
+            Assertions.require(values[index].cost == payloadBytes)
+        }
+    }),
+    Test("cache: repeated fresh hits", (environment) => {
+        values: records(256)
+        cache: Cache.makeCache("perf-hits", 256 * payloadBytes, 256)
+        Assertions.require(insertAll(cache, values, 0) == 256)
+        keys: indexed(256, (index) => { values[index].key })
+        rounds: 40
+        // Logical time strictly inside the freshness interval.
+        now: fresh - 1
+
+        hits: M.measure(environment, "cache_fresh_hits", () => {
+            count: 0
+            round: 0
+            while(round < rounds) {
+                for(key in keys) {
+                    if(cache.lookup(key, now).state == "fresh") { count = count + 1 }
+                }
+                round = round + 1
+            }
+            count
+        })
+
+        reportCache(environment, cache, rounds * keys.size())
+        // Exact cache hits.
+        Assertions.require(hits == rounds * keys.size())
+        found: cache.lookup(keyFor(17), now)
+        Assertions.require(found.state == "fresh")
+        Assertions.require(found.entry.identity == values[17].identity)
+        Assertions.require(found.entry.payload === values[17].payload)
+        // Logical expiry is unchanged by measurement.
+        Assertions.require(cache.lookup(keyFor(18), fresh).state == "stale")
+        Assertions.require(cache.lookup(keyFor(19), retention).state == "missing")
+    }),
+    Test("cache: eviction under entry-count pressure", (environment) => {
+        values: records(operations)
+        maxEntries: 64
+        cache: Cache.makeCache("perf-entries", operations * payloadBytes, maxEntries)
+
+        retained: M.measure(environment, "cache_insert_entry_pressure", () => {
+            insertAll(cache, values, 0)
+        })
+
+        reportCache(environment, cache, operations)
+        Assertions.require(retained == operations)
+        // Configured entry bound held.
+        Assertions.require(cache.size() == maxEntries)
+        Assertions.require(cache.totalBytes == maxEntries * payloadBytes)
+        // Least recently used entries were evicted; the newest are retained.
+        Assertions.require(!cache.entries.containsKey(keyFor(0)))
+        Assertions.require(!cache.entries.containsKey(keyFor(operations - maxEntries - 1)))
+        Assertions.require(cache.entries.containsKey(keyFor(operations - maxEntries)))
+        requireRetained(cache, values[operations - 1])
+    }),
+    Test("cache: eviction under byte-budget pressure", (environment) => {
+        values: records(operations)
+        maxBytes: 48 * payloadBytes
+        cache: Cache.makeCache("perf-bytes", maxBytes, operations)
+
+        retained: M.measure(environment, "cache_insert_byte_pressure", () => {
+            insertAll(cache, values, 0)
+        })
+
+        reportCache(environment, cache, operations)
+        Assertions.require(retained == operations)
+        // Configured byte bound held.
+        Assertions.require(cache.totalBytes <= maxBytes)
+        Assertions.require(cache.size() == 48)
+        Assertions.require(!cache.entries.containsKey(keyFor(operations - 49)))
+        Assertions.require(cache.entries.containsKey(keyFor(operations - 48)))
+        requireRetained(cache, values[operations - 1])
+        // An item above the byte budget is refused, not retained.
+        Assertions.require(!cache.insert("oversized", null, "x", "x", maxBytes + 1, 0, fresh, retention))
+        Assertions.require(cache.totalBytes <= maxBytes)
+    })
+]
+
+tests.freeze()

@@ -1,0 +1,83 @@
+// JSON parsing of GitHub recursive-tree-shaped payloads through the website
+// production parser (Site/Json.protos parseBytes over std:json).
+//
+//     protos test --project . --group performance --allow-timing \
+//         --fixtures tests/fixtures --show-output --jobs 1
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Json: import("../../Site/Json.protos")
+Config: import("../../Site/Config.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+// Exact field checks of one parsed tree item against its fixture entry.
+requireItem: (node, expected) => {
+    Assertions.require(node != null)
+    Assertions.require(Json.stringField(node, "path") == expected.path)
+    Assertions.require(Json.stringField(node, "mode") == expected.mode)
+    Assertions.require(Json.stringField(node, "type") == expected.type)
+    Assertions.require(Json.stringField(node, "sha") == expected.sha)
+    if(expected.size == null) {
+        // Tree entries carry no size member.
+        Assertions.require(!Json.hasField(node, "size"))
+    } else {
+        Assertions.require(Json.integerField(node, "size", 0, 9007199254740991) == expected.size)
+    }
+}
+
+parseCase: (environment, name) => {
+    // Fixture construction is outside the measured interval.
+    fixture: Fixtures.tree(name)
+    bytes: fixture.bytes
+
+    // Exact input byte count from the fixture template arithmetic.
+    Assertions.require(bytes.size() == fixture.expectedBytes)
+    // Within the production tree response bound.
+    Assertions.require(bytes.size() <= Config.catalog.maxTreeResponseBytes)
+
+    node: M.measure(environment, "json_parse", () => {
+        Json.parseBytes(bytes, Config.catalog.maxTreeResponseBytes)
+    })
+
+    M.dimension(environment, "input_bytes", bytes.size())
+
+    // Successful parse.
+    Assertions.require(node != null)
+    // Exact root tree identity.
+    Assertions.require(Json.stringField(node, "sha") == fixture.treeSha)
+    // Expected truncated flag.
+    Assertions.require(Json.booleanField(node, "truncated") == false)
+
+    items: Json.itemsField(node, "tree")
+    Assertions.require(items != null)
+    M.dimension(environment, "tree_items", items.size())
+    // Expected item count.
+    Assertions.require(items.size() == fixture.items.size())
+
+    last: fixture.items.size() - 1
+    middle: fixture.items.size().div(2)
+    // First, middle and last entries.
+    requireItem(items[0], fixture.items[0])
+    requireItem(items[middle], fixture.items[middle])
+    requireItem(items[last], fixture.items[last])
+    fixture
+}
+
+tests: [
+    Test("json: small GitHub-shaped tree", (environment) => {
+        fixture: parseCase(environment, "small")
+        // Small workload stays small.
+        Assertions.require(fixture.bytes.size() < 100000)
+    }),
+    Test("json: large GitHub-shaped tree", (environment) => {
+        fixture: parseCase(environment, "large")
+        // Representative of the diagnosed workload (about 1.4-1.8 MB).
+        Assertions.require(fixture.bytes.size() >= 1400000)
+        Assertions.require(fixture.bytes.size() <= 1800000)
+        // Within the production tree entry bound.
+        Assertions.require(fixture.items.size() <= Config.catalog.maxTreeEntries)
+    })
+]
+
+tests.freeze()

@@ -1,0 +1,31 @@
+test-manifest-version = 1
+
+[groups]
+default = [
+    "tests/native/UtilitiesTest.protos",
+    "tests/native/HttpTest.protos",
+    "tests/native/CatalogTest.protos",
+    "tests/native/CacheTest.protos",
+    "tests/native/OutboundTest.protos",
+    "tests/native/D064Test.protos",
+    "tests/native/MarkdownTest.protos",
+    "tests/native/HighlightingTest.protos",
+    "tests/native/LiveDataTest.protos",
+    "tests/native/RoutesTest.protos"
+]
+
+repository = [
+    "tests/repository/PackageContractTest.protos",
+    "tests/repository/SourceContractTest.protos",
+    "tests/repository/HistoricalRoutesTest.protos",
+    "tests/repository/BrowserSafetyTest.protos"
+]
+
+performance = [
+    "tests/performance/JsonPerformance.protos",
+    "tests/performance/CatalogPerformance.protos",
+    "tests/performance/MarkdownPerformance.protos",
+    "tests/performance/HighlightingPerformance.protos",
+    "tests/performance/RenderingPerformance.protos",
+    "tests/performance/CachePerformance.protos"
+]

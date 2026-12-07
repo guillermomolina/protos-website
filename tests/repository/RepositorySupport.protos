@@ -1,0 +1,60 @@
+// Narrow repository-inspection helpers for the `repository` test group.
+//
+// Every function receives the read-only, confined filesystem granted to the
+// Case environment by `protos test --fixtures .`; nothing here touches a
+// filesystem at declaration time. Paths are built only from fixed,
+// repository-owned `/`-separated names. This source is not registered in
+// tests.toml and holds no assertions or execution infrastructure.
+
+Files: import("std:io/files")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+
+// Bound for the repository-owned JSON documents inspected by this group.
+maxJsonBytes: 1048576
+
+// Relative Path from a fixed `/`-separated repository name.
+path: (name) => {
+    result: Path.relative()
+    for(component in Text.split(name, "/")) {
+        result = result.child(component)
+    }
+    result
+}
+
+readText: (filesystem, name) => {
+    Files.readAllText(filesystem, path(name), Encoding.UTF8).value()
+}
+
+readTextAt: (filesystem, sourcePath) => {
+    Files.readAllText(filesystem, sourcePath, Encoding.UTF8).value()
+}
+
+readBytes: (filesystem, name) => {
+    Files.readAllBytes(filesystem, path(name)).value()
+}
+
+exists: (filesystem, name) => {
+    Files.exists(filesystem, path(name)).value()
+}
+
+isFile: (filesystem, name) => {
+    Files.isFile(filesystem, path(name)).value()
+}
+
+isFileAt: (filesystem, sourcePath) => {
+    Files.isFile(filesystem, sourcePath).value()
+}
+
+// Root node of a repository-owned JSON document (Site/Json.protos tree).
+readJson: (filesystem, name) => {
+    Json.parseBytes(readBytes(filesystem, name), maxJsonBytes)
+}
+
+// `.protos` SOURCE paths under one deliberately named directory.
+protosSources: (filesystem, directory) => {
+    Files.glob(filesystem, path(directory), "**/*.protos").value()
+}
+
+// Text lines of a document (LF separated; a trailing CR is kept).
+lines: (text) => { Text.split(text, "\n") }

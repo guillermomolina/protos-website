@@ -1,0 +1,105 @@
+// Browser asset and shell safety contract (formerly the Python BrowserSafety
+// acceptance class). Reads the actual repository assets through the
+// read-only repository filesystem:
+// `protos test --project . --group repository --fixtures .`
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Text: import("../../Site/Text.protos")
+R: import("./RepositorySupport.protos")
+
+Regex: import("std:regex/regex")
+
+// Standard Library form of the former Python pattern
+//     (?m)^\s*\.primary-nav(?: a:not\(\.github-link\))?\s*\{\s*display:\s*none
+// `(?:\A|\n)` reproduces Python's LF-only multiline `^`; the class
+// `[\s\u{1C}-\u{1F}]` covers Python whitespace including U+001C..U+001F.
+// Whitespace between tokens may span lines, as `\s` did.
+space: "[\\s\\u{1C}-\\u{1F}]*"
+
+hiddenNavigationSource: "(?:\\A|\\n)" + space + "\\.primary-nav(?: a:not\\(\\.github-link\\))?" +
+    space + "\\{" + space + "display:" + space + "none"
+
+// Compiled inside each Case that calls it (never during discovery).
+hidesPrimaryNavigation: (css) => {
+    Regex.compile(hiddenNavigationSource).search(css) != null
+}
+
+tests: [
+    Test("mobile navigation is progressive", (environment) => {
+        fs: environment.filesystem
+        css: R.readText(fs, "public/assets/site.css")
+        script: R.readText(fs, "public/assets/site.js")
+        shell: R.readText(fs, "assets/shell/body-start.html")
+
+        // No prematurely applied menu readiness.
+        Assertions.require(!Text.contains(shell, "data-menu-ready"))
+        // No prematurely applied theme readiness.
+        Assertions.require(!Text.contains(shell, "data-theme-ready"))
+
+        // Navigation remains visible without JavaScript.
+        Assertions.require(!hidesPrimaryNavigation(css))
+
+        Assertions.require(Text.contains(css, ".site-header:not([data-menu-ready]) .primary-nav"))
+        Assertions.require(Text.contains(css, ".site-header[data-menu-ready] .primary-nav"))
+        Assertions.require(Text.contains(css, ".site-header[data-menu-ready][data-menu-open] .primary-nav"))
+        // Progressive menu control.
+        Assertions.require(Text.contains(script, "header.setAttribute('data-menu-ready', '')"))
+        // Progressive theme control.
+        Assertions.require(Text.contains(script, "toggle.setAttribute('data-theme-ready', '')"))
+
+        for(path in Array("/learn/", "/reference/", "/design/", "/community/")) {
+            // Navigation destination <path>.
+            Assertions.require(Text.contains(shell, "href=\"" + path + "\""))
+        }
+    }),
+    Test("unconditionally hidden primary navigation is detected", () => {
+        // Hidden navigation rules at a line start (ASCII whitespace).
+        Assertions.require(hidesPrimaryNavigation(".primary-nav { display: none; }"))
+        Assertions.require(hidesPrimaryNavigation("a {}\n  .primary-nav{display:none}"))
+        Assertions.require(hidesPrimaryNavigation(".primary-nav a:not(.github-link)\n{\n  display:\tnone;\n}"))
+        // Multiple line boundaries before and inside the rule.
+        Assertions.require(hidesPrimaryNavigation("\n\n.primary-nav {\n  display: none;\n}"))
+        Assertions.require(hidesPrimaryNavigation("a {}\n\n\n.primary-nav\n\n{\n\ndisplay:\n\nnone\n}"))
+        // Vertical tab, form feed and U+001C..U+001F.
+        Assertions.require(hidesPrimaryNavigation("\u{b}.primary-nav\u{c}{\u{b}display:\u{c}none}"))
+        Assertions.require(hidesPrimaryNavigation("\u{1c}.primary-nav\u{1d}{\u{1e}display:\u{1f}none}"))
+        // Unicode whitespace.
+        Assertions.require(hidesPrimaryNavigation("\u{2003}.primary-nav\u{a0}{\u{2003}display:\u{3000}none}"))
+        // Visible or scoped navigation rules are not reported.
+        Assertions.require(!hidesPrimaryNavigation(".primary-nav { display: flex; }"))
+        Assertions.require(!hidesPrimaryNavigation(".site-header .primary-nav { display: none; }"))
+        Assertions.require(!hidesPrimaryNavigation(".primary-nav { gap: 1rem; display: none; }"))
+        Assertions.require(!hidesPrimaryNavigation(".primary-nav a { display: none; }"))
+        Assertions.require(!hidesPrimaryNavigation("x.primary-nav { display: none; }"))
+    }),
+    Test("no unsafe DOM sinks", (environment) => {
+        script: R.readText(environment.filesystem, "public/assets/site.js")
+        for(sink in Array("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function")) {
+            // No unsafe DOM sink <sink>.
+            Assertions.require(!Text.contains(script, sink))
+        }
+    }),
+    Test("shell keeps analytics identity", (environment) => {
+        head: R.readText(environment.filesystem, "assets/shell/head-start.html")
+        Assertions.require(Text.contains(head, "data-website-id=\"16bfc4d7-f72e-488e-b153-3466acf8d1c3\""))
+        Assertions.require(Text.contains(head, "data-domains=\"www.protoslang.com\""))
+    }),
+    Test("community links", (environment) => {
+        body: R.readText(environment.filesystem, "assets/shell/body-end.html")
+        for(link in Array(
+            "https://github.com/guillermomolina/protos",
+            "https://www.reddit.com/r/Protos/",
+            "https://x.com/ProtosLang"
+        )) {
+            // Community link <link>.
+            Assertions.require(Text.contains(body, link))
+        }
+    }),
+    Test("canonical origin", (environment) => {
+        config: R.readText(environment.filesystem, "Site/Config.protos")
+        Assertions.require(Text.contains(config, "publicOrigin: \"https://www.protoslang.com\""))
+    })
+]
+
+tests.freeze()

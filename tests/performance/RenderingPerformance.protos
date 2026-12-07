@@ -1,0 +1,204 @@
+// Page-model construction, HTML serialization, content identity and the
+// complete canonical-document pipeline through the website production
+// functions (Site/Documents, Site/Pages, Site/Render).
+//
+// Pages.document includes Markdown parsing and projection; its phase is
+// reported as `page_model_with_markdown`. Isolated parsing and projection
+// are measured by MarkdownPerformance.protos. Synthetic fixtures do not
+// establish production latency.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Html: import("std:html")
+SHA256: import("std:crypto/sha256")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+Config: import("../../Site/Config.protos")
+Catalog: import("../../Site/Catalog.protos")
+Documents: import("../../Site/Documents.protos")
+Pages: import("../../Site/Pages.protos")
+Render: import("../../Site/Render.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+revision: Fixtures.revisionFor(9)
+
+// The production shell structure (the prepared shell is not part of the
+// fixtures filesystem).
+shell: {
+    headStart: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    headEnd: "</head>"
+    bodyStart: "<body><header class=\"site-header\"><nav class=\"primary-nav\"><a href=\"/learn/\">Learn</a></nav></header>"
+    bodyEnd: "</body></html>"
+}
+
+// Canonical document workload: exact source bytes and a catalog entry with
+// the exact byte size, so Documents.normalize applies its real admission.
+documentWorkload: () => {
+    fixture: Fixtures.largeMarkdown()
+    bytes: Encoding.UTF8.encode(fixture.body)
+    {
+        fixture: fixture
+        bytes: bytes
+        catalog: Fixtures.markdownCatalog(revision, bytes.size())
+    }
+}
+
+contentIdentity: (bytes) => { Text.hexadecimal(SHA256.digest(bytes)) }
+
+canonicalLink: (path) => {
+    Html.render(Html.element("link", %{
+        "rel": "canonical"
+        "href": Config.publicOrigin + path
+    }))
+}
+
+// The unmeasured production pipeline used for correctness comparisons.
+renderDocument: (workload) => {
+    descriptor: Documents.select(workload.catalog, Fixtures.documentPath)
+    normalized: Documents.normalize(descriptor, 200, workload.bytes)
+    Render.page(shell, Pages.document(workload.catalog, "fresh", normalized.document))
+}
+
+requireDocumentPage: (result) => {
+    // Successful rendering within the page bound.
+    Assertions.require(result.ok)
+    Assertions.require(result.bytes.size() <= Config.documents.maxPageBytes)
+    text: Text.decodeExact(result.bytes)
+    // Correct canonical URL.
+    Assertions.require(Text.contains(text, canonicalLink("/docs/document/" + Fixtures.documentPath)))
+    // Exact source revision provenance and source path.
+    Assertions.require(Text.contains(text, revision))
+    Assertions.require(Text.contains(text,
+        "https://github.com/guillermomolina/protos/blob/" + revision + "/" + Fixtures.documentPath))
+    Assertions.require(Text.contains(text, "PERFORMANCE.md"))
+    // Expected document markers.
+    Assertions.require(Text.contains(text, Fixtures.markerBegin))
+    Assertions.require(Text.contains(text, Fixtures.markerMiddle))
+    Assertions.require(Text.contains(text, Fixtures.markerEnd))
+    // Safe escaped HTML.
+    Assertions.require(!Text.contains(text, "<script>alert("))
+    Assertions.require(Text.contains(text, "&lt;script&gt;alert("))
+    Assertions.require(!Text.contains(text, "href=\"javascript:"))
+    text
+}
+
+tests: [
+    Test("rendering: HTML serialization of a prepared page model", (environment) => {
+        workload: documentWorkload()
+        descriptor: Documents.select(workload.catalog, Fixtures.documentPath)
+        Assertions.require(descriptor.error == null)
+        normalized: Documents.normalize(descriptor, 200, workload.bytes)
+        Assertions.require(normalized.ok)
+        model: Pages.document(workload.catalog, "fresh", normalized.document)
+
+        result: M.measure(environment, "render_page", () => { Render.page(shell, model) })
+
+        requireDocumentPage(result)
+        M.dimension(environment, "page_bytes", result.bytes.size())
+
+        // Deterministic output for the identical model (outside the interval).
+        again: Render.page(shell, model)
+        Assertions.require(again.ok)
+        Assertions.require(contentIdentity(again.bytes) == contentIdentity(result.bytes))
+    }),
+    Test("rendering: complete documentation page phases", (environment) => {
+        workload: documentWorkload()
+        catalog: workload.catalog
+        bytes: workload.bytes
+
+        // Contiguous phases are timed back to back and reported afterwards.
+        // Success is established between phases, outside every interval.
+        selected: M.time(environment, () => { Documents.select(catalog, Fixtures.documentPath) })
+        Assertions.require(selected.result.error == null)
+        normalized: M.time(environment, () => { Documents.normalize(selected.result, 200, bytes) })
+        Assertions.require(normalized.result.ok)
+        model: M.time(environment, () => { Pages.document(catalog, "fresh", normalized.result.document) })
+        page: M.time(environment, () => { Render.page(shell, model.result) })
+        Assertions.require(page.result.ok)
+        digest: M.time(environment, () => { contentIdentity(page.result.bytes) })
+
+        M.report(environment, "document_select", selected.elapsed)
+        M.report(environment, "document_normalize", normalized.elapsed)
+        M.report(environment, "page_model_with_markdown", model.elapsed)
+        M.report(environment, "render_page", page.elapsed)
+        M.report(environment, "representation_sha256", digest.elapsed)
+        M.dimension(environment, "source_bytes", bytes.size())
+        M.dimension(environment, "page_bytes", page.result.bytes.size())
+
+        Assertions.require(selected.result.size == bytes.size())
+        Assertions.require(normalized.result.document.revision == revision)
+        Assertions.require(normalized.result.document.content == workload.fixture.body)
+        Assertions.require(model.result.canonicalPath == "/docs/document/" + Fixtures.documentPath)
+        requireDocumentPage(page.result)
+        Assertions.require(digest.result.size() == 64)
+        Assertions.require(digest.result == Text.sha256Hex(page.result.bytes))
+    }),
+    Test("rendering: large catalog page", (environment) => {
+        fixture: Fixtures.tree("large")
+        snapshot: Catalog.normalizeCommit(Json.parseBytes(fixture.commit, Config.catalog.maxCommitResponseBytes))
+        Assertions.require(snapshot != null)
+        admitted: Catalog.admitTree(snapshot, fixture.bytes)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        all: M.time(environment, () => { Pages.catalogPage(catalog, "fresh", "all", null) })
+        allPage: M.time(environment, () => { Render.page(shell, all.result) })
+        library: M.time(environment, () => { Pages.catalogPage(catalog, "fresh", "library", "m0") })
+        libraryPage: M.time(environment, () => { Render.page(shell, library.result) })
+
+        M.report(environment, "catalog_page_model", all.elapsed)
+        M.report(environment, "catalog_render_page", allPage.elapsed)
+        M.report(environment, "catalog_page_model_filtered", library.elapsed)
+        M.report(environment, "catalog_render_page_filtered", libraryPage.elapsed)
+        M.dimension(environment, "catalog_entries", catalog.entries.size())
+
+        Assertions.require(allPage.result.ok)
+        Assertions.require(libraryPage.result.ok)
+        M.dimension(environment, "page_bytes", allPage.result.bytes.size())
+        M.dimension(environment, "filtered_page_bytes", libraryPage.result.bytes.size())
+        Assertions.require(allPage.result.bytes.size() <= Config.documents.maxPageBytes)
+        text: Text.decodeExact(allPage.result.bytes)
+        // Canonical catalog URL and exact provenance.
+        Assertions.require(Text.contains(text, canonicalLink("/docs/live/")))
+        Assertions.require(Text.contains(text,
+            "598 documents · commit " + fixture.revision + " · tree " + fixture.treeSha))
+        // First, middle and last sorted documents are listed.
+        listed: catalog.entries
+        for(entry in Array(listed[0], listed[listed.size().div(2)], listed[listed.size() - 1])) {
+            Assertions.require(Text.contains(text, "href=\"/docs/document/" + entry.path + "\""))
+        }
+        // Only the unfiltered catalog is indexable.
+        Assertions.require(all.result.indexable)
+        Assertions.require(!library.result.indexable)
+        Assertions.require(libraryPage.result.ok)
+
+        // Deterministic output for identical input (outside the intervals).
+        again: Render.page(shell, Pages.catalogPage(catalog, "fresh", "all", null))
+        Assertions.require(again.ok)
+        Assertions.require(contentIdentity(again.bytes) == contentIdentity(allPage.result.bytes))
+    }),
+    Test("rendering: complete Markdown document pipeline", (environment) => {
+        workload: documentWorkload()
+
+        identified: M.measure(environment, "document_pipeline", () => {
+            result: renderDocument(workload)
+            {
+                result: result
+                identity: if(result.ok) { contentIdentity(result.bytes) } else { null }
+            }
+        })
+
+        M.dimension(environment, "source_bytes", workload.bytes.size())
+        requireDocumentPage(identified.result)
+        M.dimension(environment, "page_bytes", identified.result.bytes.size())
+
+        // A second complete rendering, outside the measured interval, yields
+        // the same content identity.
+        again: renderDocument(workload)
+        Assertions.require(again.ok)
+        Assertions.require(contentIdentity(again.bytes) == identified.identity)
+    })
+]
+
+tests.freeze()

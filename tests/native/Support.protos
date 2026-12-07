@@ -1,0 +1,30 @@
+// Website test-support values: input constructors and website-specific fake
+// HTTP result records. This source is not registered in tests.toml; it holds
+// no assertions and no execution infrastructure.
+
+Text: import("../../Site/Text.protos")
+
+ascii: (text) => { Encoding.Latin1.encode(text) }
+utf8: (text) => { Encoding.UTF8.encode(text) }
+bytes: (values) => { Text.bytesFromArray(values) }
+repeat: (text, count) => { Text.repeat(text, count) }
+decode: (values) => { Text.decodeExact(Text.bytesFromArray(values)) }
+
+// Fake UrlClient-shaped response record.
+response: (status, headers, body) => {
+    {
+        status: status
+        headers: headers
+        body: body
+    }
+}
+
+// Upstreams.get-shaped result record.
+got: (status, headers, body) => {
+    {
+        ok: true
+        status: status
+        headers: headers
+        body: body
+    }
+}

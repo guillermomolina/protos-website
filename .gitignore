@@ -10,6 +10,15 @@
 /.astro
 /dist
 
+# Python bytecode from tests/support and scripts (never committed).
+__pycache__/
+*.py[cod]
+
+# Captured test or performance output (never committed); performance
+# fixtures under tests/fixtures/performance are source-controlled.
+/test-results/
+/performance-results/
+
 # Local/editor noise
 .DS_Store
 npm-debug.log*

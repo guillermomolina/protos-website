@@ -3,14 +3,14 @@
 // upstream identities are never configurable.
 
 Arrays: import("std:collections/array")
-A: import("./Assert.protos")
+Support: import("./Support.protos")
 Text: import("../../Site/Text.protos")
 
-revision: A.repeat("a", 40)
-treeSha: A.repeat("b", 40)
-blobSha: A.repeat("c", 40)
+revision: Support.repeat("a", 40)
+treeSha: Support.repeat("b", 40)
+blobSha: Support.repeat("c", 40)
 
-commit: A.utf8(Text.join(Array(
+commit: Support.utf8(Text.join(Array(
     "{\"sha\":\"", revision, "\",",
     "\"html_url\":\"https://github.com/guillermomolina/protos/commit/", revision, "\",",
     "\"commit\":{\"tree\":{\"sha\":\"", treeSha, "\"}}}"
@@ -18,17 +18,17 @@ commit: A.utf8(Text.join(Array(
 
 source: "# Title\n\nBody.\n"
 
-tree: A.utf8(Text.join(Array(
+tree: Support.utf8(Text.join(Array(
     "{\"sha\":\"", treeSha, "\",\"truncated\":false,\"tree\":[",
     "{\"path\":\"spec\",\"mode\":\"040000\",\"type\":\"tree\",\"sha\":\"", blobSha, "\"},",
     "{\"path\":\"spec/PROTOS_LANGUAGE_SPEC.md\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"", blobSha, "\",\"size\":15},",
-    "{\"path\":\"protos/examples/hello-world.protos\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"", A.repeat("d", 40), "\",\"size\":20},",
+    "{\"path\":\"protos/examples/hello-world.protos\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"", Support.repeat("d", 40), "\",\"size\":20},",
     "{\"path\":\"spec/LINK.md\",\"mode\":\"120000\",\"type\":\"blob\",\"sha\":\"", blobSha, "\",\"size\":4}",
     "]}"
 ), ""))
 
 asset: (tag, name) => {
-    "{\"name\":\"" + name + "\",\"state\":\"uploaded\",\"browser_download_url\":\"https://github.com/guillermomolina/protos/releases/download/" + tag + "/" + name + "\",\"digest\":\"sha256:" + A.repeat("e", 64) + "\"}"
+    "{\"name\":\"" + name + "\",\"state\":\"uploaded\",\"browser_download_url\":\"https://github.com/guillermomolina/protos/releases/download/" + tag + "/" + name + "\",\"digest\":\"sha256:" + Support.repeat("e", 64) + "\"}"
 }
 
 releaseJson: (version, published, prerelease) => {
@@ -45,11 +45,11 @@ releaseJson: (version, published, prerelease) => {
     ), "")
 }
 
-releases: A.utf8("[" + releaseJson("0.4.1", "2026-10-01T00:00:00Z", true) + "," +
+releases: Support.utf8("[" + releaseJson("0.4.1", "2026-10-01T00:00:00Z", true) + "," +
     releaseJson("0.4.2", "2026-11-01T00:00:00Z", true) + "," +
     releaseJson("0.5.0", "2026-12-01T00:00:00Z", false) + "]")
 
-atom: A.utf8(Text.join(Array(
+atom: Support.utf8(Text.join(Array(
     "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\">",
     "<entry><title>Older</title><link rel=\"alternate\" href=\"https://github.com/guillermomolina/protos/discussions/1\"/><published>2026-09-01T10:00:00+00:00</published><content>&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;&lt;/p&gt;</content></entry>",
     "<entry><title>Newer</title><link href=\"https://github.com/guillermomolina/protos/discussions/2\"/><published>2026-10-01T10:00:00Z</published></entry>",
@@ -63,23 +63,23 @@ issue: (number, pullRequest) => {
     "{\"number\":" + n + ",\"state\":\"open\",\"title\":\"Issue " + n + "\",\"updated_at\":\"2026-11-01T00:00:00Z\",\"html_url\":\"https://github.com/guillermomolina/protos/issues/" + n + "\"" + suffix + "}"
 }
 
-issues: A.utf8("[" + issue(1, false) + "," + issue(2, true) + "," + issue(3, false) + "]")
+issues: Support.utf8("[" + issue(1, false) + "," + issue(2, true) + "," + issue(3, false) + "]")
 
 run: (id, status, conclusion) => {
     n: Text.decimal(id)
     c: if(conclusion == null) { "null" } else { "\"" + conclusion + "\"" }
-    "{\"id\":" + n + ",\"name\":\"CI\",\"created_at\":\"2026-11-01T00:00:00Z\",\"html_url\":\"https://github.com/guillermomolina/protos/actions/runs/" + n + "\",\"status\":\"" + status + "\",\"conclusion\":" + c + ",\"head_branch\":\"main\",\"head_sha\":\"" + A.repeat("a", 40) + "\"}"
+    "{\"id\":" + n + ",\"name\":\"CI\",\"created_at\":\"2026-11-01T00:00:00Z\",\"html_url\":\"https://github.com/guillermomolina/protos/actions/runs/" + n + "\",\"status\":\"" + status + "\",\"conclusion\":" + c + ",\"head_branch\":\"main\",\"head_sha\":\"" + Support.repeat("a", 40) + "\"}"
 }
 
-actions: (runs) => { A.utf8("{\"total_count\":100,\"workflow_runs\":[" + Text.join(runs, ",") + "]}") }
+actions: (runs) => { Support.utf8("{\"total_count\":100,\"workflow_runs\":[" + Text.join(runs, ",") + "]}") }
 
 // ---------------------------------------------------------------------------
 // D064: deterministic document, manifest and index with matching digests.
 
-d064Revision: A.repeat("1", 40)
+d064Revision: Support.repeat("1", 40)
 
 d064Document: (sourceRevision) => {
-    A.utf8(Text.join(Array(
+    Support.utf8(Text.join(Array(
         "{\"format\":{\"name\":\"protos-documentation\",\"major\":1,\"minor\":0},",
         "\"provenance\":{\"kind\":\"repositoryRevision\",\"repository\":\"guillermomolina/protos\",\"revision\":\"", sourceRevision, "\"},",
         "\"modules\":[{\"identity\":{\"kind\":\"std\",\"name\":\"std:uri\"},\"documentation\":null,",
@@ -94,7 +94,7 @@ d064Document: (sourceRevision) => {
 d064Manifest: (contentHex, size, layerCount, artifact, sourceRevision) => {
     layer: "{\"mediaType\":\"application/vnd.protos.stdlib-documentation.v1+json\",\"digest\":\"sha256:" + contentHex + "\",\"size\":" + Text.decimal(size) + "}"
     layers: if(layerCount == 1) { layer } else { layer + "," + layer }
-    A.utf8(Text.join(Array(
+    Support.utf8(Text.join(Array(
         "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"artifactType\":\"", artifact, "\",",
         "\"config\":{\"mediaType\":\"application/vnd.oci.empty.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},",
         "\"layers\":[", layers, "],",
@@ -132,6 +132,6 @@ lockJson: (lock) => {
 }
 
 d064Index: (active, locks) => {
-    A.utf8("{\"schemaVersion\":1,\"kind\":\"protos-d064-publications\",\"repository\":\"guillermomolina/protos\",\"activeRevision\":\"" +
+    Support.utf8("{\"schemaVersion\":1,\"kind\":\"protos-d064-publications\",\"repository\":\"guillermomolina/protos\",\"activeRevision\":\"" +
         active + "\",\"publications\":[" + Text.join(Arrays.map(locks, (lock) => { lockJson(lock) }), ",") + "]}")
 }

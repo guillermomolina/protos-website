@@ -1,6 +1,8 @@
 // Release, announcements and project-status normalization over fixtures
 
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 Service: import("../../Site/Service.protos")
 F: import("./Fixtures.protos")
 Json: import("../../Site/Json.protos")
@@ -10,7 +12,7 @@ Announcements: import("../../Site/Announcements.protos")
 ProjectStatus: import("../../Site/ProjectStatus.protos")
 
 tests: [
-    ["parallel JSON normalization preserves all live feeds", () => {
+    Test("parallel JSON normalization preserves all live feeds", () => {
         release: Releases.normalize(
             Json.parseBytes(F.releases, 524288)
         )
@@ -19,11 +21,12 @@ tests: [
             F.releases, 524288
         ).value()
 
-        A.check(parallelRelease != null, "release admitted")
-        A.equal(
-            Text.decodeExact(Releases.envelope("fresh", parallelRelease)),
-            Text.decodeExact(Releases.envelope("fresh", release)),
-            "complete release representation"
+        // Release admitted.
+        Assertions.require(parallelRelease != null)
+        // Complete release representation.
+        Assertions.require(
+            Text.decodeExact(Releases.envelope("fresh", parallelRelease)) ==
+                Text.decodeExact(Releases.envelope("fresh", release))
         )
 
         runs: F.actions(Array(
@@ -49,50 +52,45 @@ tests: [
                 kind, bytes, 786432
             ).value()
 
-            A.check(actual.ok, "parallel status admitted")
-            A.equal(
+            // Parallel status admitted.
+            Assertions.require(actual.ok)
+            // Complete status representation.
+            Assertions.require(
                 Text.decodeExact(ProjectStatus.envelope(
                     kind, "fresh", actual.entries
-                )),
-                Text.decodeExact(ProjectStatus.envelope(
-                    kind, "fresh", expected.entries
-                )),
-                "complete status representation"
+                )) ==
+                    Text.decodeExact(ProjectStatus.envelope(
+                        kind, "fresh", expected.entries
+                    ))
             )
         }
 
-        invalid: A.utf8("{")
-        malformed: A.bytes(Array(255, 254))
+        invalid: Support.utf8("{")
+        malformed: Support.bytes(Array(255, 254))
 
         for(bytes in Array(invalid, malformed, F.releases)) {
-            A.check(
+            // Invalid actions rejected.
+            Assertions.require(
                 !ProjectStatus.normalizeAsync(
                     "actions", bytes, 786432
-                ).value().ok,
-                "invalid actions rejected"
+                ).value().ok
             )
         }
 
-        A.check(
-            Releases.normalizeAsync(invalid, 524288).value() == null,
-            "invalid release rejected"
-        )
-        A.check(
-            Releases.normalizeAsync(malformed, 524288).value() == null,
-            "malformed release rejected"
-        )
-        A.check(
-            Releases.normalizeAsync(F.releases, 1).value() == null,
-            "release byte limit preserved"
-        )
-        A.check(
+        // Invalid release rejected.
+        Assertions.require(Releases.normalizeAsync(invalid, 524288).value() == null)
+        // Malformed release rejected.
+        Assertions.require(Releases.normalizeAsync(malformed, 524288).value() == null)
+        // Release byte limit preserved.
+        Assertions.require(Releases.normalizeAsync(F.releases, 1).value() == null)
+        // Status byte limit preserved.
+        Assertions.require(
             !ProjectStatus.normalizeAsync(
                 "issues", F.issues, 1
-            ).value().ok,
-            "status byte limit preserved"
+            ).value().ok
         )
-    }],
-    ["JSON loaders preserve cache and transport contracts", () => {
+    }),
+    Test("JSON loaders preserve cache and transport contracts", () => {
         lines: Array()
 
         timer: {
@@ -121,96 +119,100 @@ tests: [
         service.upstreams = {
             get: (url, headers, maximum) => {
                 if(url == Releases.endpoint) {
-                    ^A.got(200, Array(), F.releases)
+                    ^Support.got(200, Array(), F.releases)
                 }
                 if(url == ProjectStatus.issuesEndpoint) {
-                    ^A.got(200, Array(), F.issues)
+                    ^Support.got(200, Array(), F.issues)
                 }
                 if(url == ProjectStatus.actionsEndpoint) {
-                    ^A.got(200, Array(), runs)
+                    ^Support.got(200, Array(), runs)
                 }
                 Error { message: "unexpected upstream" }.signal()
             }
         }
 
         release: service.loadRelease()
-        A.check(release.ok, "release loaded")
-        A.equal(release.identity, "v0.4.2", "release identity")
-        A.equal(release.cost, 4096, "release accounting")
-        A.check(Text.startsWith(lines[0], "FETCH release 200 "), "release log")
+        // Release loaded.
+        Assertions.require(release.ok)
+        // Release identity.
+        Assertions.require(release.identity == "v0.4.2")
+        // Release accounting.
+        Assertions.require(release.cost == 4096)
+        // Release log.
+        Assertions.require(Text.startsWith(lines[0], "FETCH release 200 "))
 
         for(pair in Array(
             Array("issues", ProjectStatus.issuesEndpoint),
             Array("actions", ProjectStatus.actionsEndpoint)
         )) {
             result: service.loadStatus(pair[0], pair[1])
-            A.check(result.ok, "status loaded")
-            A.equal(result.identity, pair[0], "status identity")
-            A.equal(result.cost, 32768, "status accounting")
-            A.check(
-                Text.startsWith(lines[0], "FETCH " + pair[0] + " 200 "),
-                "status log"
-            )
+            // Status loaded.
+            Assertions.require(result.ok)
+            // Status identity.
+            Assertions.require(result.identity == pair[0])
+            // Status accounting.
+            Assertions.require(result.cost == 32768)
+            // Status log.
+            Assertions.require(Text.startsWith(lines[0], "FETCH " + pair[0] + " 200 "))
         }
 
         service.upstreams.get = (url, headers, maximum) => {
-            A.got(200, Array(), A.utf8("{"))
+            Support.got(200, Array(), Support.utf8("{"))
         }
 
-        A.equal(service.loadRelease().reason, "release-invalid", "invalid release")
-        A.equal(
-            service.loadStatus("issues", ProjectStatus.issuesEndpoint).reason,
-            "issues-invalid",
-            "invalid issues"
+        // Invalid release.
+        Assertions.require(service.loadRelease().reason == "release-invalid")
+        // Invalid issues.
+        Assertions.require(
+            service.loadStatus("issues", ProjectStatus.issuesEndpoint).reason ==
+                "issues-invalid"
         )
 
         service.upstreams.get = (url, headers, maximum) => {
             { ok: false; reason: "deadline" }
         }
 
-        A.equal(service.loadRelease().reason, "release-deadline", "release deadline")
-        A.equal(
-            service.loadStatus("actions", ProjectStatus.actionsEndpoint).reason,
-            "actions-deadline",
-            "actions deadline"
+        // Release deadline.
+        Assertions.require(service.loadRelease().reason == "release-deadline")
+        // Actions deadline.
+        Assertions.require(
+            service.loadStatus("actions", ProjectStatus.actionsEndpoint).reason ==
+                "actions-deadline"
         )
 
-        A.equal(lines[0], "FETCH actions deadline 0ms", "exact deadline log")
-    }],
-    ["announcements parallel normalization preserves results", () => {
+        // Exact deadline log.
+        Assertions.require(lines[0] == "FETCH actions deadline 0ms")
+    }),
+    Test("announcements parallel normalization preserves results", () => {
         expected: Announcements.normalize(F.atom)
         actual: Announcements.normalizeAsync(F.atom).value()
 
-        A.check(actual.ok, "parallel result admitted")
-        A.equal(
-            actual.entries.size(),
-            expected.entries.size(),
-            "entry count preserved"
+        // Parallel result admitted.
+        Assertions.require(actual.ok)
+        // Entry count preserved.
+        Assertions.require(actual.entries.size() == expected.entries.size())
+
+        // Complete normalized representation preserved.
+        Assertions.require(
+            Text.decodeExact(Announcements.envelope("fresh", actual.entries)) ==
+                Text.decodeExact(Announcements.envelope("fresh", expected.entries))
         )
 
-        A.equal(
-            Text.decodeExact(Announcements.envelope("fresh", actual.entries)),
-            Text.decodeExact(Announcements.envelope("fresh", expected.entries)),
-            "complete normalized representation preserved"
-        )
-
-        invalid: A.utf8(
+        invalid: Support.utf8(
             "<!DOCTYPE feed><feed xmlns=\"http://www.w3.org/2005/Atom\"/>"
         )
 
-        A.check(
-            !Announcements.normalizeAsync(invalid).value().ok,
-            "DTD rejected across the parallel boundary"
-        )
+        // DTD rejected across the parallel boundary.
+        Assertions.require(!Announcements.normalizeAsync(invalid).value().ok)
 
-        A.check(
+        // Malformed UTF-8 rejected.
+        Assertions.require(
             !Announcements.normalizeAsync(
-                A.bytes(Array(255, 254))
-            ).value().ok,
-            "malformed UTF-8 rejected"
+                Support.bytes(Array(255, 254))
+            ).value().ok
         )
-    }],
-    ["news loader uses isolated normalization", () => {
+    }),
+    Test("news loader uses isolated normalization", () => {
         capabilities: {
             network: null
             resolver: null
@@ -225,31 +227,37 @@ tests: [
 
         service.upstreams = {
             get: (url, headers, maximum) => {
-                A.equal(url, Announcements.feedUrl, "fixed feed identity")
-                A.got(200, Array(), F.atom)
+                // Fixed feed identity.
+                Assertions.require(url == Announcements.feedUrl)
+                Support.got(200, Array(), F.atom)
             }
         }
 
         loaded: service.loadNews()
-        A.check(loaded.ok, "actual news loader completed")
-        A.equal(loaded.identity, "news", "cache identity")
-        A.equal(loaded.cost, 16384, "cache accounting preserved")
+        // Actual news loader completed.
+        Assertions.require(loaded.ok)
+        // Cache identity.
+        Assertions.require(loaded.identity == "news")
+        // Cache accounting preserved.
+        Assertions.require(loaded.cost == 16384)
 
         expected: Announcements.normalize(F.atom)
 
-        A.equal(
-            Text.decodeExact(Announcements.envelope("fresh", loaded.payload)),
-            Text.decodeExact(Announcements.envelope("fresh", expected.entries)),
-            "actual loader payload preserved"
+        // Actual loader payload preserved.
+        Assertions.require(
+            Text.decodeExact(Announcements.envelope("fresh", loaded.payload)) ==
+                Text.decodeExact(Announcements.envelope("fresh", expected.entries))
         )
 
         service.upstreams.get = (url, headers, maximum) => {
-            A.got(200, Array(), A.utf8("<invalid/>"))
+            Support.got(200, Array(), Support.utf8("<invalid/>"))
         }
 
         rejected: service.loadNews()
-        A.check(!rejected.ok, "invalid feed rejected")
-        A.equal(rejected.reason, "news-invalid", "failure preserved")
+        // Invalid feed rejected.
+        Assertions.require(!rejected.ok)
+        // Failure preserved.
+        Assertions.require(rejected.reason == "news-invalid")
 
         service.upstreams.get = (url, headers, maximum) => {
             {
@@ -259,18 +267,27 @@ tests: [
         }
 
         unavailable: service.loadNews()
-        A.check(!unavailable.ok, "transport failure preserved")
-        A.equal(unavailable.reason, "news-deadline", "exact failure")
-    }],
-    ["latest published prerelease selection", () => {
+        // Transport failure preserved.
+        Assertions.require(!unavailable.ok)
+        // Exact failure.
+        Assertions.require(unavailable.reason == "news-deadline")
+    }),
+    Test("latest published prerelease selection", () => {
         selected: Releases.normalize(Json.parseBytes(F.releases, 524288))
-        A.equal(selected.version, "0.4.2", "newest prerelease, stable release ignored")
-        A.equal(selected.native.url, "https://github.com/guillermomolina/protos/releases/download/v0.4.2/protos-0.4.2-native-linux-x86_64.zip", "native asset")
-        invalid: A.utf8("[" + F.releaseJson("0.4.1", "2026-02-30T00:00:00Z", true) + "]")
-        A.check(Releases.normalize(Json.parseBytes(invalid, 524288)) == null, "invalid date refused")
-        A.check(!Releases.validTag("v0.4.264-SNAPSHOT"), "SNAPSHOT is not a release tag")
-    }],
-    ["announcements XML security belongs to the parser", () => {
+        // Newest prerelease, stable release ignored.
+        Assertions.require(selected.version == "0.4.2")
+        // Native asset.
+        Assertions.require(
+            selected.native.url ==
+                "https://github.com/guillermomolina/protos/releases/download/v0.4.2/protos-0.4.2-native-linux-x86_64.zip"
+        )
+        invalid: Support.utf8("[" + F.releaseJson("0.4.1", "2026-02-30T00:00:00Z", true) + "]")
+        // Invalid date refused.
+        Assertions.require(Releases.normalize(Json.parseBytes(invalid, 524288)) == null)
+        // SNAPSHOT is not a release tag.
+        Assertions.require(!Releases.validTag("v0.4.264-SNAPSHOT"))
+    }),
+    Test("announcements XML security belongs to the parser", () => {
         root: "<feed xmlns=\"http://www.w3.org/2005/Atom\"/>"
 
         rejected: Array(
@@ -281,38 +298,55 @@ tests: [
         )
 
         for(value in rejected) {
-            A.check(
-                !Announcements.normalize(A.utf8(value)).ok,
-                "unsafe XML rejected"
-            )
+            // Unsafe XML rejected.
+            Assertions.require(!Announcements.normalize(Support.utf8(value)).ok)
         }
 
         valid: Announcements.normalize(
-            A.utf8("<!-- <!DOCTYPE and <!ENTITY are unsupported -->" + root)
+            Support.utf8("<!-- <!DOCTYPE and <!ENTITY are unsupported -->" + root)
         )
 
-        A.check(valid.ok, "ordinary XML comment admitted")
-    }],
-    ["announcements feed", () => {
+        // Ordinary XML comment admitted.
+        Assertions.require(valid.ok)
+    }),
+    Test("announcements feed", () => {
         result: Announcements.normalize(F.atom)
-        A.check(result.ok, "admitted")
-        A.equal(result.entries.size(), 2, "foreign link excluded")
-        A.equal(result.entries[0].title, "Newer", "newest first")
-        A.equal(result.entries[1].summary, "Hello world", "markup reduced to text")
-        A.check(!Announcements.normalize(A.utf8("<!DOCTYPE x><feed xmlns=\"http://www.w3.org/2005/Atom\"/>")).ok, "DTD refused")
-        A.check(!Announcements.normalize(A.utf8("<feed xmlns=\"urn:other\"/>")).ok, "wrong namespace")
-        A.equal(Announcements.stripMarkup("a<scr"), "a ", "short trailing suffix is safe")
-    }],
-    ["issues sample excludes pull requests", () => {
+        // Admitted.
+        Assertions.require(result.ok)
+        // Foreign link excluded.
+        Assertions.require(result.entries.size() == 2)
+        // Newest first.
+        Assertions.require(result.entries[0].title == "Newer")
+        // Markup reduced to text.
+        Assertions.require(result.entries[1].summary == "Hello world")
+        // DTD refused.
+        Assertions.require(!Announcements.normalize(Support.utf8("<!DOCTYPE x><feed xmlns=\"http://www.w3.org/2005/Atom\"/>")).ok)
+        // Wrong namespace.
+        Assertions.require(!Announcements.normalize(Support.utf8("<feed xmlns=\"urn:other\"/>")).ok)
+        // Short trailing suffix is safe.
+        Assertions.require(Announcements.stripMarkup("a<scr") == "a ")
+    }),
+    Test("issues sample excludes pull requests", () => {
         result: ProjectStatus.normalizeIssues(Json.parseBytes(F.issues, 786432))
-        A.check(result.ok, "admitted")
-        A.equal(result.entries.size(), 2, "pull request excluded")
-        A.equal(result.entries[0].href, "https://github.com/guillermomolina/protos/issues/1", "decimal link")
-    }],
-    ["workflow runs validation", () => {
+        // Admitted.
+        Assertions.require(result.ok)
+        // Pull request excluded.
+        Assertions.require(result.entries.size() == 2)
+        // Decimal link.
+        Assertions.require(
+            result.entries[0].href ==
+                "https://github.com/guillermomolina/protos/issues/1"
+        )
+    }),
+    Test("workflow runs validation", () => {
         valid: ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(1, "completed", "success"), F.run(2, "in_progress", null))), 786432))
-        A.equal(valid.entries.size(), 2, "valid runs")
-        A.check(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(3, "in_progress", "success"))), 786432)).ok, "conclusion before completion")
-        A.check(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(4, "unknown", null))), 786432)).ok, "unknown status")
-    }]
+        // Valid runs.
+        Assertions.require(valid.entries.size() == 2)
+        // Conclusion before completion.
+        Assertions.require(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(3, "in_progress", "success"))), 786432)).ok)
+        // Unknown status.
+        Assertions.require(!ProjectStatus.normalizeRuns(Json.parseBytes(F.actions(Array(F.run(4, "unknown", null))), 786432)).ok)
+    })
 ]
+
+tests.freeze()

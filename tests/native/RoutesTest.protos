@@ -3,7 +3,9 @@
 Arrays: import("std:collections/array")
 Html: import("std:html")
 Render: import("../../Site/Render.protos")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 Text: import("../../Site/Text.protos")
 LegacyRoutes: import("../../Site/LegacyRoutes.protos")
 Sitemap: import("../../Site/Sitemap.protos")
@@ -81,12 +83,10 @@ fixtureService: () => {
         key: pair[0]
         generation: service.metadata.nextGeneration(key)
         result: service.runRefresh(key, generation)
-        A.check(result.ok, "fixture refresh " + key)
-        A.equal(
-            service.metadata.lookup(key, 0).state,
-            "fresh",
-            "fixture cached " + key
-        )
+        // Fixture refresh <key>.
+        Assertions.require(result.ok)
+        // Fixture cached <key>.
+        Assertions.require(service.metadata.lookup(key, 0).state == "fresh")
     }
     service
 }
@@ -117,17 +117,18 @@ fixtureDispatcher: (service) => {
 requestFor: (path) => {
     {
         method: "GET"
-        target: A.ascii(path)
+        target: Support.ascii(path)
         headers: Array()
         body: null
     }
 }
 
 tests: [
-    ["public page campaign parameters", () => {
+    Test("public page campaign parameters", () => {
         dispatch: fixtureDispatcher(fixtureService())
         original: dispatch(requestFor("/"))
-        A.equal(original.status, 200, "homepage")
+        // Homepage.
+        Assertions.require(original.status == 200)
 
         originalTag: Http.headerValue(original.headers, "ETag")
 
@@ -135,44 +136,39 @@ tests: [
             path: "/?" + name + "=chatgpt.com"
             tagged: dispatch(requestFor(path))
 
-            A.equal(tagged.status, 200, "campaign " + name)
-            A.equal(
-                Text.decodeExact(tagged.body),
-                Text.decodeExact(original.body),
-                "same representation"
-            )
-            A.equal(
-                Http.headerValue(tagged.headers, "ETag"),
-                originalTag,
-                "same entity tag"
-            )
+            // Campaign <name>.
+            Assertions.require(tagged.status == 200)
+            // Same representation.
+            Assertions.require(Text.decodeExact(tagged.body) == Text.decodeExact(original.body))
+            // Same entity tag.
+            Assertions.require(Http.headerValue(tagged.headers, "ETag") == originalTag)
         }
 
         combined: "/?utm_source=reddit&utm_medium=social&utm_campaign=release"
-        A.equal(dispatch(requestFor(combined)).status, 200, "combined campaign")
+        // Combined campaign.
+        Assertions.require(dispatch(requestFor(combined)).status == 200)
 
         conditional: requestFor(combined)
         conditional.headers = Array(Http.header("If-None-Match", originalTag))
-        A.equal(dispatch(conditional).status, 304, "conditional campaign request")
+        // Conditional campaign request.
+        Assertions.require(dispatch(conditional).status == 304)
 
         slash: dispatch(requestFor("/learn?utm_source=chatgpt.com"))
-        A.equal(slash.status, 308, "canonical slash")
-        A.equal(
-            Http.headerValue(slash.headers, "Location"),
-            "https://www.protoslang.com/learn/",
-            "canonical redirect without campaign"
+        // Canonical slash.
+        Assertions.require(slash.status == 308)
+        // Canonical redirect without campaign.
+        Assertions.require(
+            Http.headerValue(slash.headers, "Location") ==
+                "https://www.protoslang.com/learn/"
         )
 
-        A.equal(
-            dispatch(requestFor("/definitely-missing/?utm_source=x")).status,
-            404,
-            "missing page remains missing"
-        )
+        // Missing page remains missing.
+        Assertions.require(dispatch(requestFor("/definitely-missing/?utm_source=x")).status == 404)
 
-        A.equal(
-            dispatch(requestFor("/reference/standard-library/source/core/uint8/?utm_source=x")).status,
-            410,
-            "retired page remains retired"
+        // Retired page remains retired.
+        Assertions.require(
+            dispatch(requestFor("/reference/standard-library/source/core/uint8/?utm_source=x")).status ==
+                410
         )
 
         for(path in Array(
@@ -190,20 +186,26 @@ tests: [
             "/sitemap-api.xml?utm_source=x",
             "/api/live/release?utm_source=x"
         )) {
-            A.equal(dispatch(requestFor(path)).status, 400, "reject " + path)
+            // Reject <path>.
+            Assertions.require(dispatch(requestFor(path)).status == 400)
         }
 
-        catalog: Http.admitTarget(A.ascii(
+        catalog: Http.admitTarget(Support.ascii(
             "/docs/live/?family=spec&filter=values&utm_source=reddit"
         ))
-        A.check(catalog.ok, "catalog query admitted")
+        // Catalog query admitted.
+        Assertions.require(catalog.ok)
         names: Routes.pageQueryNames(catalog)
-        A.equal(names.size(), 2, "functional parameters retained")
-        A.check(Arrays.contains(names, "family"), "family retained")
-        A.check(Arrays.contains(names, "filter"), "filter retained")
-        A.check(!Arrays.contains(names, "utm_source"), "campaign excluded")
-    }],
-    ["complete structured social metadata", () => {
+        // Functional parameters retained.
+        Assertions.require(names.size() == 2)
+        // Family retained.
+        Assertions.require(Arrays.contains(names, "family"))
+        // Filter retained.
+        Assertions.require(Arrays.contains(names, "filter"))
+        // Campaign excluded.
+        Assertions.require(!Arrays.contains(names, "utm_source"))
+    }),
+    Test("complete structured social metadata", () => {
         shell: {
             headStart: "<!doctype html><html><head>"
             headEnd: "</head>"
@@ -225,7 +227,8 @@ tests: [
         }
 
         result: Render.page(shell, model)
-        A.check(result.ok, "complete page admitted")
+        // Complete page admitted.
+        Assertions.require(result.ok)
 
         rendered: Text.decodeExact(result.bytes)
 
@@ -255,37 +258,30 @@ tests: [
                 Html.element("meta", attributes)
             )
 
-            A.check(
-                Text.contains(rendered, expectedHtml),
-                "metadata " + pair[1]
-            )
+            // Metadata <pair[1]>.
+            Assertions.require(Text.contains(rendered, expectedHtml))
         }
 
-        A.check(
-            !Text.contains(rendered, "<script>"),
-            "metadata cannot inject markup"
-        )
+        // Metadata cannot inject markup.
+        Assertions.require(!Text.contains(rendered, "<script>"))
 
         robots: Html.render(Html.element("meta", %{
             "name": "robots"
             "content": "noindex"
         }))
 
-        A.check(
-            !Text.contains(rendered, robots),
-            "indexable page"
-        )
+        // Indexable page.
+        Assertions.require(!Text.contains(rendered, robots))
 
         model.indexable = false
 
         excluded: Render.page(shell, model)
-        A.check(excluded.ok, "non-indexable page admitted")
-        A.check(
-            Text.contains(Text.decodeExact(excluded.bytes), robots),
-            "noindex retained"
-        )
-    }],
-    ["homepage schedules all feeds before awaiting", () => {
+        // Non-indexable page admitted.
+        Assertions.require(excluded.ok)
+        // Noindex retained.
+        Assertions.require(Text.contains(Text.decodeExact(excluded.bytes), robots))
+    }),
+    Test("homepage schedules all feeds before awaiting", () => {
         scheduled: Array()
         observed: Array()
 
@@ -294,11 +290,8 @@ tests: [
 
             {
                 value: () => {
-                    A.equal(
-                        scheduled.size(),
-                        4,
-                        "all requests admitted before waiting"
-                    )
+                    // All requests admitted before waiting.
+                    Assertions.require(scheduled.size() == 4)
                     observed = Arrays.append(observed, operation)
                     operation
                 }
@@ -307,28 +300,26 @@ tests: [
 
         expected: "release,announcements,issues,actions"
 
-        A.equal(Text.join(scheduled, ","), expected, "admission order")
-        A.equal(Text.join(observed, ","), expected, "observation order")
-        A.equal(Text.join(replies, ","), expected, "result order")
-    }],
-    ["brief logging configuration", () => {
-        A.check(!Service.briefLogging(Array()), "default off")
-        A.check(
-            !Service.briefLogging(Array("--log=off")),
-            "explicit off"
-        )
-        A.check(
-            Service.briefLogging(Array("--log=brief")),
-            "brief"
-        )
-        A.check(
-            A.signals(() => {
-                Service.briefLogging(Array("--log=invalid"))
-            }),
-            "unknown option rejected"
-        )
-    }],
-    ["brief request logging preserves dispatch", () => {
+        // Admission order.
+        Assertions.require(Text.join(scheduled, ",") == expected)
+        // Observation order.
+        Assertions.require(Text.join(observed, ",") == expected)
+        // Result order.
+        Assertions.require(Text.join(replies, ",") == expected)
+    }),
+    Test("brief logging configuration", () => {
+        // Default off.
+        Assertions.require(!Service.briefLogging(Array()))
+        // Explicit off.
+        Assertions.require(!Service.briefLogging(Array("--log=off")))
+        // Brief.
+        Assertions.require(Service.briefLogging(Array("--log=brief")))
+        // Unknown option rejected.
+        Assertions.signals(Error, () => {
+            Service.briefLogging(Array("--log=invalid"))
+        })
+    }),
+    Test("brief request logging preserves dispatch", () => {
         lines: Array()
 
         emit: (line) => {
@@ -338,7 +329,7 @@ tests: [
 
         handler: Routes.withBriefLog(
             (request) => {
-                A.response(200, Array(), A.utf8("ok"))
+                Support.response(200, Array(), Support.utf8("ok"))
             },
             emit
         )
@@ -347,14 +338,14 @@ tests: [
             requestFor("/api/live/release?x=private")
         )
 
-        A.equal(response.status, 200, "response preserved")
-        A.equal(Text.decodeUtf8(response.body), "ok", "body preserved")
-        A.equal(lines.size(), 1, "one log")
-        A.equal(
-            lines[0],
-            "HTTP GET /api/live/release 200",
-            "query omitted"
-        )
+        // Response preserved.
+        Assertions.require(response.status == 200)
+        // Body preserved.
+        Assertions.require(Text.decodeUtf8(response.body) == "ok")
+        // One log.
+        Assertions.require(lines.size() == 1)
+        // Query omitted.
+        Assertions.require(lines[0] == "HTTP GET /api/live/release 200")
 
         failure: Error { message: "fixture failure" }
 
@@ -368,58 +359,50 @@ tests: [
             (error) => { error }
         )
 
-        A.check(caught === failure, "original Error preserved")
-        A.equal(
-            lines[1],
-            "HTTP GET /failure/ ERROR",
-            "failure logged"
-        )
+        // Original Error preserved.
+        Assertions.require(caught === failure)
+        // Failure logged.
+        Assertions.require(lines[1] == "HTTP GET /failure/ ERROR")
 
         unavailableLogger: Routes.withBriefLog(
             (request) => {
-                A.response(200, Array(), A.utf8("ok"))
+                Support.response(200, Array(), Support.utf8("ok"))
             },
             (line) => { Error().signal() }
         )
 
-        A.equal(
-            unavailableLogger(requestFor("/")).status,
-            200,
-            "logging failure does not change response"
-        )
-    }],
-    ["complete dynamic APIs with fresh cached fixtures", () => {
+        // Logging failure does not change response.
+        Assertions.require(unavailableLogger(requestFor("/")).status == 200)
+    }),
+    Test("complete dynamic APIs with fresh cached fixtures", () => {
         service: fixtureService()
         dispatch: fixtureDispatcher(service)
 
         for(pair in liveRoutes) {
             response: dispatch(requestFor(pair[1]))
-            A.equal(response.status, 200, pair[1])
+            // Route <pair[1]>.
+            Assertions.require(response.status == 200)
             node: Json.parseBytes(response.body, 1048576)
-            A.check(node != null, "JSON " + pair[1])
-            A.equal(
-                Json.stringField(node, "state"),
-                "fresh",
-                pair[1]
-            )
-            A.equal(
-                Json.integerField(node, "schemaVersion", 1, 1),
-                1,
-                "schema version"
-            )
+            // JSON <pair[1]>.
+            Assertions.require(node != null)
+            // Route <pair[1]>.
+            Assertions.require(Json.stringField(node, "state") == "fresh")
+            // Schema version.
+            Assertions.require(Json.integerField(node, "schemaVersion", 1, 1) == 1)
         }
 
         page: dispatch(requestFor("/"))
-        A.equal(page.status, 200, "populated homepage")
-        A.check(
+        // Populated homepage.
+        Assertions.require(page.status == 200)
+        // Activity dates retained.
+        Assertions.require(
             Text.contains(
                 Text.decodeUtf8(page.body),
                 "data-datetime="
-            ),
-            "activity dates retained"
+            )
         )
-    }],
-    ["complete dynamic APIs with unavailable upstreams", () => {
+    }),
+    Test("complete dynamic APIs with unavailable upstreams", () => {
         service: fixtureService()
         service.load = (key, generation) => {
             Service.loadFailure("fixture-unavailable")
@@ -430,27 +413,28 @@ tests: [
             service.metadata.remove(key)
             generation: service.metadata.nextGeneration(key)
             result: service.runRefresh(key, generation)
-            A.check(!result.ok, "failed refresh " + key)
+            // Failed refresh <key>.
+            Assertions.require(!result.ok)
         }
 
         dispatch: fixtureDispatcher(service)
 
         for(pair in liveRoutes) {
             response: dispatch(requestFor(pair[1]))
-            A.equal(response.status, 503, pair[1])
+            // Route <pair[1]>.
+            Assertions.require(response.status == 503)
             node: Json.parseBytes(response.body, 1048576)
-            A.check(node != null, "unavailable JSON")
-            A.equal(
-                Json.stringField(node, "state"),
-                "unavailable",
-                pair[1]
-            )
+            // Unavailable JSON.
+            Assertions.require(node != null)
+            // Route <pair[1]>.
+            Assertions.require(Json.stringField(node, "state") == "unavailable")
         }
 
         page: dispatch(requestFor("/"))
-        A.equal(page.status, 200, "homepage without upstreams")
-    }],
-    ["service health and site records", () => {
+        // Homepage without upstreams.
+        Assertions.require(page.status == 200)
+    }),
+    Test("service health and site records", () => {
         capabilities: {
             network: null
             resolver: null
@@ -460,10 +444,14 @@ tests: [
         }
         service: Service.make(capabilities, null, (message) => { null })
         initial: service.health()
-        A.check(!initial.ready, "initial readiness")
-        A.equal(initial.assets, 0, "initial assets")
-        A.check(initial.outbound == null, "initial outbound")
-        A.check(service.site() == null, "initial site")
+        // Initial readiness.
+        Assertions.require(!initial.ready)
+        // Initial assets.
+        Assertions.require(initial.assets == 0)
+        // Initial outbound.
+        Assertions.require(initial.outbound == null)
+        // Initial site.
+        Assertions.require(service.site() == null)
 
         preparedAssets: Map()
         preparedAssets["/test"] = "asset"
@@ -482,41 +470,55 @@ tests: [
         )
 
         health: service.health()
-        A.check(health.ready, "ready service")
-        A.equal(health.assets, 1, "prepared asset count")
-        A.equal(health.outbound.active, 0, "active exchanges")
-        A.equal(health.outbound.restUsed, 0, "REST usage")
-        A.equal(health.metadataEntries, 0, "metadata count")
-        A.equal(health.sourceEntries, 0, "source count")
-        A.equal(health.inFlight, 0, "in-flight count")
+        // Ready service.
+        Assertions.require(health.ready)
+        // Prepared asset count.
+        Assertions.require(health.assets == 1)
+        // Active exchanges.
+        Assertions.require(health.outbound.active == 0)
+        // REST usage.
+        Assertions.require(health.outbound.restUsed == 0)
+        // Metadata count.
+        Assertions.require(health.metadataEntries == 0)
+        // Source count.
+        Assertions.require(health.sourceEntries == 0)
+        // In-flight count.
+        Assertions.require(health.inFlight == 0)
 
         site: service.site()
-        A.equal(site.shell, "shell", "site shell")
-        A.equal(site.content, "content", "site content")
-    }],
-    ["health endpoint returns readiness", () => {
+        // Site shell.
+        Assertions.require(site.shell == "shell")
+        // Site content.
+        Assertions.require(site.content == "content")
+    }),
+    Test("health endpoint returns readiness", () => {
         ready: false
         worker: {
             call: (operation) => {
-                A.equal(operation, "health", "health operation")
+                // Health operation.
+                Assertions.require(operation == "health")
                 {
                     ready: ready
                 }
             }
         }
         starting: Routes.healthResponse(worker)
-        A.equal(starting.status, 503, "starting status")
-        A.equal(Text.decodeExact(starting.body), "starting\n", "starting body")
+        // Starting status.
+        Assertions.require(starting.status == 503)
+        // Starting body.
+        Assertions.require(Text.decodeExact(starting.body) == "starting\n")
 
         ready = true
         response: Routes.healthResponse(worker)
-        A.equal(response.status, 200, "ready status")
-        A.equal(Text.decodeExact(response.body), "ready\n", "ready body")
-    }],
+        // Ready status.
+        Assertions.require(response.status == 200)
+        // Ready body.
+        Assertions.require(Text.decodeExact(response.body) == "ready\n")
+    }),
 
-    ["historical published API modules render exact identities", () => {
+    Test("historical published API modules render exact identities", () => {
         fixture: F.d064()
-        document: Json.parseBytes(A.utf8("{\"modules\":[{\"identity\":{\"kind\":\"std\",\"name\":\"std:math/Integer\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/math/Integer.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpEndpoints\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpEndpoints.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:cli/CommandLine\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/cli/CommandLine.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/Latin1\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/Latin1.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpAddresses\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpAddresses.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/UTF16BE\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/UTF16BE.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/ProcessStreams\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/ProcessStreams.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Set\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Set.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/Files\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/Files.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Array\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Array.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/IdentitySet\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/IdentitySet.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:csv/CSV\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/csv/CSV.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:crypto/SHA256\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/crypto/SHA256.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:uri\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/uri.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}}],\"symbols\":[]}"), 2097152)
+        document: Json.parseBytes(Support.utf8("{\"modules\":[{\"identity\":{\"kind\":\"std\",\"name\":\"std:math/Integer\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/math/Integer.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpEndpoints\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpEndpoints.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:cli/CommandLine\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/cli/CommandLine.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/Latin1\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/Latin1.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:network/IpAddresses\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/network/IpAddresses.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:text/UTF16BE\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/text/UTF16BE.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/ProcessStreams\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/ProcessStreams.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Set\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Set.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:io/Files\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/io/Files.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/Array\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/Array.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:collections/IdentitySet\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/collections/IdentitySet.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:csv/CSV\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/csv/CSV.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:crypto/SHA256\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/crypto/SHA256.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}},{\"identity\":{\"kind\":\"std\",\"name\":\"std:uri\"},\"documentation\":null,\"source\":{\"path\":\"protos/lib/uri.protos\",\"range\":{\"start\":{\"line\":1},\"end\":{\"line\":1}}}}],\"symbols\":[]}"), 2097152)
         model: D064.model(fixture.lock, document)
 
         worker: Routes.makeWorker(null)
@@ -565,65 +567,107 @@ tests: [
             path: pair[0]
             identity: pair[1]
 
-            A.equal(LegacyRoutes.lookup(path)[1], identity, "exact registry identity")
+            // Exact registry identity.
+            Assertions.require(LegacyRoutes.lookup(path)[1] == identity)
 
             module: D064.moduleNamed(model, identity)
-            A.check(module != null, "published module present")
-            A.equal(module.route, path, "historical canonical preserved")
+            // Published module present.
+            Assertions.require(module != null)
+            // Historical canonical preserved.
+            Assertions.require(module.route == path)
 
             response: dispatch(requestFor(path))
-            A.equal(response.status, 200, "historical page " + path)
+            // Historical page <path>.
+            Assertions.require(response.status == 200)
 
             rendered: Text.decodeExact(response.body)
 
-            A.check(Text.contains(rendered, identity), "published identity")
-            A.check(Text.contains(rendered, F.d064Revision), "publication provenance")
+            // Published identity.
+            Assertions.require(Text.contains(rendered, identity))
+            // Publication provenance.
+            Assertions.require(Text.contains(rendered, F.d064Revision))
 
             canonical: Html.render(Html.element("link", %{
                 "rel": "canonical"
                 "href": "https://www.protoslang.com" + path
             }))
 
-            A.check(Text.contains(rendered, canonical), "exact canonical")
+            // Exact canonical.
+            Assertions.require(Text.contains(rendered, canonical))
         }
 
-        A.check(
-            D064.moduleNamed(model, "std:collections/array") == null,
-            "identity lookup remains exact"
-        )
+        // Identity lookup remains exact.
+        Assertions.require(D064.moduleNamed(model, "std:collections/array") == null)
 
-        A.equal(
-            dispatch(requestFor("/reference/standard-library/api/not-published/")).status,
-            404,
-            "unknown module in available publication"
+        // Unknown module in available publication.
+        Assertions.require(
+            dispatch(requestFor("/reference/standard-library/api/not-published/")).status ==
+                404
         )
 
         available = false
 
         for(pair in pairs) {
-            A.equal(
-                dispatch(requestFor(pair[0])).status,
-                503,
-                "unavailable publication is not a missing module"
-            )
+            // Unavailable publication is not a missing module.
+            Assertions.require(dispatch(requestFor(pair[0])).status == 503)
         }
-    }],
-    ["historical registry dispositions", () => {
-        A.equal(LegacyRoutes.lookup("/learn/examples/programs/hello-world/")[1], "protos/examples/hello-world.protos", "example mapping")
-        A.equal(LegacyRoutes.lookup("/learn/guide/source-style/")[1], "docs/guide/SOURCE_STYLE.md", "source style")
-        A.equal(LegacyRoutes.lookup("/reference/language/specification/")[1], "spec/PROTOS_LANGUAGE_SPEC.md", "spec mapping")
-        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/core/uint8/")[0], "retired", "fixed-width integer retired")
-        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/core/integer/")[1], "protos/lib/core/Integer.protos", "Integer is its own source")
-        A.equal(LegacyRoutes.lookup("/reference/standard-library/source/math/")[0], "family-index", "family index")
-        A.equal(LegacyRoutes.lookup("/learn/tutorials/10-actors/")[0], "tutorial-index", "tutorial group")
-        A.equal(LegacyRoutes.lookup("/reference/standard-library/api/cli/commandline/")[1], "std:cli/CommandLine", "API identity")
-        A.equal(LegacyRoutes.lookup("/community/news/2026-09-13-perf006-complete/")[0], "retired", "article not redirected")
-        A.check(LegacyRoutes.lookup("/reference/standard-library/source/core/uint128/") == null, "no heuristics")
-        A.check(LegacyRoutes.lookup("/LEARN/guide/source-style/") == null, "no case folding")
-    }],
-    ["robots and sitemap", () => {
-        A.check(Text.contains(Sitemap.robots(), "Sitemap: https://www.protoslang.com/sitemap-index.xml"), "robots points to index")
-        A.check(Text.contains(Sitemap.index(), "https://www.protoslang.com/sitemap-0.xml"), "index lists sitemap-0")
+    }),
+    Test("historical registry dispositions", () => {
+        // Example mapping.
+        Assertions.require(
+            LegacyRoutes.lookup("/learn/examples/programs/hello-world/")[1] ==
+                "protos/examples/hello-world.protos"
+        )
+        // Source style.
+        Assertions.require(
+            LegacyRoutes.lookup("/learn/guide/source-style/")[1] ==
+                "docs/guide/SOURCE_STYLE.md"
+        )
+        // Spec mapping.
+        Assertions.require(
+            LegacyRoutes.lookup("/reference/language/specification/")[1] ==
+                "spec/PROTOS_LANGUAGE_SPEC.md"
+        )
+        // Fixed-width integer retired.
+        Assertions.require(
+            LegacyRoutes.lookup("/reference/standard-library/source/core/uint8/")[0] ==
+                "retired"
+        )
+        // Integer is its own source.
+        Assertions.require(
+            LegacyRoutes.lookup("/reference/standard-library/source/core/integer/")[1] ==
+                "protos/lib/core/Integer.protos"
+        )
+        // Family index.
+        Assertions.require(
+            LegacyRoutes.lookup("/reference/standard-library/source/math/")[0] ==
+                "family-index"
+        )
+        // Tutorial group.
+        Assertions.require(
+            LegacyRoutes.lookup("/learn/tutorials/10-actors/")[0] ==
+                "tutorial-index"
+        )
+        // API identity.
+        Assertions.require(
+            LegacyRoutes.lookup("/reference/standard-library/api/cli/commandline/")[1] ==
+                "std:cli/CommandLine"
+        )
+        // Article not redirected.
+        Assertions.require(
+            LegacyRoutes.lookup("/community/news/2026-09-13-perf006-complete/")[0] ==
+                "retired"
+        )
+        // No heuristics.
+        Assertions.require(LegacyRoutes.lookup("/reference/standard-library/source/core/uint128/") == null)
+        // No case folding.
+        Assertions.require(LegacyRoutes.lookup("/LEARN/guide/source-style/") == null)
+    }),
+    Test("robots and sitemap", () => {
+        // Robots points to index.
+        Assertions.require(Text.contains(Sitemap.robots(), "Sitemap: https://www.protoslang.com/sitemap-index.xml"))
+        // Index lists sitemap-0.
+        Assertions.require(Text.contains(Sitemap.index(), "https://www.protoslang.com/sitemap-0.xml"))
         catalog: {
             entries: Array(
                 {
@@ -637,12 +681,16 @@ tests: [
             )
         }
         urls: Sitemap.urls(Array("/"), catalog)
-        A.check(Text.contains(urls, "https://www.protoslang.com/docs/document/spec/A.md"), "document URL")
-        A.check(!Text.contains(urls, "AGENTS.md"), "contributor instructions excluded")
-        A.check(!Text.contains(urls, "/api/"), "no API URLs")
-        A.check(!Text.contains(urls, "lastmod"), "no fabricated lastmod")
-    }],
-    ["sitemap directory coverage and historical redirects", () => {
+        // Document URL.
+        Assertions.require(Text.contains(urls, "https://www.protoslang.com/docs/document/spec/A.md"))
+        // Contributor instructions excluded.
+        Assertions.require(!Text.contains(urls, "AGENTS.md"))
+        // No API URLs.
+        Assertions.require(!Text.contains(urls, "/api/"))
+        // No fabricated lastmod.
+        Assertions.require(!Text.contains(urls, "lastmod"))
+    }),
+    Test("sitemap directory coverage and historical redirects", () => {
         catalog: {
             revision: F.revision
             treeSha: F.treeSha
@@ -665,21 +713,29 @@ tests: [
             "/learn/tutorials/04-control-flow/",
             "/learn/tutorials/17-source-analysis/"
         )
-        A.equal(paths.size(), expected.size(), "exact directory count")
+        // Exact directory count.
+        Assertions.require(paths.size() == expected.size())
         for(path in expected) {
-            A.check(Arrays.contains(paths, path), "missing directory " + path)
+            // Missing directory <path>.
+            Assertions.require(Arrays.contains(paths, path))
         }
         urls: Sitemap.urls(Array("/", "/reference/standard-library/api/"), catalog)
-        A.check(!Text.contains(urls, "/source/math/integer/"), "no historical redirect")
-        A.check(!Text.contains(urls, "/source/core/network/"), "no shadowed directory")
-        A.check(!Text.contains(urls, "/source/only/"), "no empty public index")
-        A.check(!Text.contains(urls, "AGENTS.md"), "no contributor instructions")
-        A.check(!Text.contains(urls, "/standard-library/api/"), "independent API sitemap")
+        // No historical redirect.
+        Assertions.require(!Text.contains(urls, "/source/math/integer/"))
+        // No shadowed directory.
+        Assertions.require(!Text.contains(urls, "/source/core/network/"))
+        // No empty public index.
+        Assertions.require(!Text.contains(urls, "/source/only/"))
+        // No contributor instructions.
+        Assertions.require(!Text.contains(urls, "AGENTS.md"))
+        // Independent API sitemap.
+        Assertions.require(!Text.contains(urls, "/standard-library/api/"))
         emptyPage: Pages.directoryIndex(catalog, "fresh", "Only", "Only instructions",
             "/reference/standard-library/source/only/", "protos/lib/only")
-        A.check(!emptyPage.indexable, "empty public directory not indexable")
-    }],
-    ["independent sitemap authorities and availability", () => {
+        // Empty public directory not indexable.
+        Assertions.require(!emptyPage.indexable)
+    }),
+    Test("independent sitemap authorities and availability", () => {
         fixture: F.d064()
         model: D064.model(fixture.lock, Json.parseBytes(fixture.document, 2097152))
         catalogAvailable: true
@@ -714,46 +770,61 @@ tests: [
         }
         dispatch: Routes.makeDispatcher(worker)
         index: dispatch(requestFor("/sitemap-index.xml"))
-        A.equal(index.status, 200, "sitemap index")
+        // Sitemap index.
+        Assertions.require(index.status == 200)
         indexBody: Text.decodeExact(index.body)
-        A.check(Text.contains(indexBody, "/sitemap-0.xml"), "development sitemap")
-        A.check(Text.contains(indexBody, "/sitemap-api.xml"), "publication sitemap")
-        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 200, "development available")
+        // Development sitemap.
+        Assertions.require(Text.contains(indexBody, "/sitemap-0.xml"))
+        // Publication sitemap.
+        Assertions.require(Text.contains(indexBody, "/sitemap-api.xml"))
+        // Development available.
+        Assertions.require(dispatch(requestFor("/sitemap-0.xml")).status == 200)
         publication: dispatch(requestFor("/sitemap-api.xml"))
-        A.equal(publication.status, 200, "publication available")
+        // Publication available.
+        Assertions.require(publication.status == 200)
         apiBody: Text.decodeExact(publication.body)
-        A.check(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/</loc>"), "API index")
-        A.check(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/uri/</loc>"), "published module")
-        A.check(!Text.contains(apiBody, "/docs/document/"), "no development sources")
+        // API index.
+        Assertions.require(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/</loc>"))
+        // Published module.
+        Assertions.require(Text.contains(apiBody, "https://www.protoslang.com/reference/standard-library/api/uri/</loc>"))
+        // No development sources.
+        Assertions.require(!Text.contains(apiBody, "/docs/document/"))
         publicationAvailable = false
-        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 200, "catalog independent")
-        A.equal(dispatch(requestFor("/sitemap-api.xml")).status, 503, "publication unavailable")
+        // Catalog independent.
+        Assertions.require(dispatch(requestFor("/sitemap-0.xml")).status == 200)
+        // Publication unavailable.
+        Assertions.require(dispatch(requestFor("/sitemap-api.xml")).status == 503)
         publicationAvailable = true
         catalogAvailable = false
-        A.equal(dispatch(requestFor("/sitemap-0.xml")).status, 503, "catalog unavailable")
-        A.equal(dispatch(requestFor("/sitemap-api.xml")).status, 200, "publication independent")
+        // Catalog unavailable.
+        Assertions.require(dispatch(requestFor("/sitemap-0.xml")).status == 503)
+        // Publication independent.
+        Assertions.require(dispatch(requestFor("/sitemap-api.xml")).status == 200)
         publicationAvailable = false
-        A.equal(dispatch(requestFor("/sitemap-index.xml")).status, 200, "index independent")
-    }],
-    ["cached representation reuses bytes and validator", () => {
+        // Index independent.
+        Assertions.require(dispatch(requestFor("/sitemap-index.xml")).status == 200)
+    }),
+    Test("cached representation reuses bytes and validator", () => {
         worker: Routes.makeWorker(null)
         calls: 0
 
         produce: () => {
             calls = calls + 1
-            A.utf8("representation")
+            Support.utf8("representation")
         }
 
         first: Routes.cachedRepresentation(worker,
             requestFor("/docs/live/"), "test:a", "a",
             Http.contentTypes["html"], produce)
 
-        A.equal(first.status, 200, "first response")
-        A.equal(calls, 1, "initial production")
+        // First response.
+        Assertions.require(first.status == 200)
+        // Initial production.
+        Assertions.require(calls == 1)
 
         tag: Http.headerValue(first.headers, "ETag")
-        A.equal(tag, Http.etag(Text.sha256Hex(first.body)),
-            "content-derived validator")
+        // Content-derived validator.
+        Assertions.require(tag == Http.etag(Text.sha256Hex(first.body)))
 
         conditional: requestFor("/docs/live/")
         conditional.headers = Array(Http.header("If-None-Match", tag))
@@ -762,34 +833,46 @@ tests: [
             conditional, "test:a", "a",
             Http.contentTypes["html"], produce)
 
-        A.equal(second.status, 304, "conditional hit")
-        A.equal(second.body, null, "no conditional body")
-        A.equal(calls, 1, "no repeated production")
+        // Conditional hit.
+        Assertions.require(second.status == 304)
+        // No conditional body.
+        Assertions.require(second.body == null)
+        // No repeated production.
+        Assertions.require(calls == 1)
 
         third: Routes.cachedRepresentation(worker,
             requestFor("/docs/live/"), "test:a", "a",
             Http.contentTypes["html"], produce)
 
-        A.equal(third.status, 200, "unconditional cache hit")
-        A.equal(Text.decodeExact(third.body), "representation",
-            "cached bytes")
-        A.equal(calls, 1, "no repeated rendering")
+        // Unconditional cache hit.
+        Assertions.require(third.status == 200)
+        // Cached bytes.
+        Assertions.require(Text.decodeExact(third.body) == "representation")
+        // No repeated rendering.
+        Assertions.require(calls == 1)
 
         changed: Routes.cachedRepresentation(worker,
             conditional, "test:b", "b",
             Http.contentTypes["html"], () => {
                 calls = calls + 1
-                A.utf8("changed representation")
+                Support.utf8("changed representation")
             })
 
-        A.equal(changed.status, 200, "changed identity")
-        A.equal(calls, 2, "new representation produced")
-        A.check(Http.headerValue(changed.headers, "ETag") != tag,
-            "changed validator")
-    }],
-    ["route registry", () => {
-        A.check(Arrays.contains(Routes.fixedPublicPaths, "/reference/language/changelog/protos-spec-changelog-01300-01399/"), "changelog routes")
-        A.check(!Arrays.contains(Routes.fixedPublicPaths, "/api/live/release"), "API excluded from sitemap")
-        A.equal(Routes.apiPaths.size(), 8, "eight public APIs")
-    }]
+        // Changed identity.
+        Assertions.require(changed.status == 200)
+        // New representation produced.
+        Assertions.require(calls == 2)
+        // Changed validator.
+        Assertions.require(Http.headerValue(changed.headers, "ETag") != tag)
+    }),
+    Test("route registry", () => {
+        // Changelog routes.
+        Assertions.require(Arrays.contains(Routes.fixedPublicPaths, "/reference/language/changelog/protos-spec-changelog-01300-01399/"))
+        // API excluded from sitemap.
+        Assertions.require(!Arrays.contains(Routes.fixedPublicPaths, "/api/live/release"))
+        // Eight public APIs.
+        Assertions.require(Routes.apiPaths.size() == 8)
+    })
 ]
+
+tests.freeze()

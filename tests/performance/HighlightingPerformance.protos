@@ -1,0 +1,122 @@
+// Native highlighting through the website production path
+// (Site/Highlighting.protos over std:source/highlight). The sample is read
+// from tests/fixtures/performance through the granted fixtures filesystem
+// before any measured interval.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Arrays: import("std:collections/array")
+Html: import("std:html")
+Text: import("../../Site/Text.protos")
+Config: import("../../Site/Config.protos")
+Highlighting: import("../../Site/Highlighting.protos")
+WebsiteMarkdown: import("../../Site/Markdown.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+joined: (runs) => { Text.join(Arrays.map(runs, (run) => { run.text }), "") }
+
+hasRole: (runs, role) => { Arrays.filter(runs, (run) => { run.role == role }).size() > 0 }
+
+expectedRoles: Array("comment", "string", "escape", "number", "operator", "punctuation")
+
+// Highlighting must actually occur: a budget refusal is never success.
+requireColored: (source, result) => {
+    Assertions.require(result.colored == true)
+    // Complete source text is preserved.
+    Assertions.require(joined(result.runs) == source)
+    for(role in expectedRoles) {
+        // Role <role> present.
+        Assertions.require(hasRole(result.runs, role))
+    }
+    for(run in result.runs) {
+        // Only the fixed role classes.
+        Assertions.require(Highlighting.roleClasses.containsKey(run.role))
+    }
+}
+
+// A representative large valid block within every per-block limit.
+largeBlock: (sample) => {
+    copies: (Config.highlighting.maxScalarsPerBlock * 3).div(4).div(sample.size() + 1)
+    block: Text.repeat(sample + "\n", copies)
+    Assertions.require(block.size() <= Config.highlighting.maxScalarsPerBlock)
+    Assertions.require(Text.utf16Units(block) <= Config.highlighting.maxUtf16UnitsPerBlock)
+    block
+}
+
+tests: [
+    Test("highlighting: production runs", (environment) => {
+        sample: Fixtures.highlightingSample(environment.filesystem)
+        budget: Highlighting.makeBudget()
+
+        result: M.measure(environment, "highlight_runs", () => {
+            Highlighting.runs(sample, budget)
+        })
+
+        M.dimension(environment, "source_scalars", sample.size())
+        M.dimension(environment, "utf16_units", Text.utf16Units(sample))
+        if(result.colored) { M.dimension(environment, "runs", result.runs.size()) }
+        requireColored(sample, result)
+    }),
+    Test("highlighting: production code block projection", (environment) => {
+        sample: Fixtures.highlightingSample(environment.filesystem)
+        budget: Highlighting.makeBudget()
+
+        node: M.measure(environment, "highlight_code_block", () => {
+            Highlighting.codeBlock(sample, "protos", budget, WebsiteMarkdown.presentText)
+        })
+
+        html: Html.render(node)
+        M.dimension(environment, "source_scalars", sample.size())
+        M.dimension(environment, "html_bytes", Encoding.UTF8.encode(html).size())
+
+        // Highlighted, not the uncolored fallback.
+        Assertions.require(Text.contains(html, "code-block highlighted"))
+        Assertions.require(!Text.contains(html, "data-highlight"))
+        Assertions.require(Text.contains(html, "language-protos"))
+        // Expected token classes.
+        Assertions.require(Text.contains(html, "hl-comment"))
+        Assertions.require(Text.contains(html, "hl-string"))
+        Assertions.require(Text.contains(html, "hl-escape"))
+        Assertions.require(Text.contains(html, "hl-number"))
+        Assertions.require(Text.contains(html, "hl-operator"))
+        // Escaping remains correct.
+        Assertions.require(Text.contains(html, "&amp;"))
+        Assertions.require(!Text.contains(html, "&&"))
+        Assertions.require(Text.contains(html, "&lt;"))
+        Assertions.require(!Text.contains(html, "limit < 4096"))
+        // Unicode text is preserved.
+        Assertions.require(Text.contains(html, "pingüino"))
+        Assertions.require(Text.contains(html, "漢字"))
+        // The source budget accounted exactly one colored block.
+        Assertions.require(budget.candidates == 1)
+        Assertions.require(budget.units == Text.utf16Units(sample))
+    }),
+    Test("highlighting: large valid Protos code block", (environment) => {
+        sample: Fixtures.highlightingSample(environment.filesystem)
+        block: largeBlock(sample)
+        budget: Highlighting.makeBudget()
+
+        result: M.measure(environment, "highlight_runs_large", () => {
+            Highlighting.runs(block, budget)
+        })
+
+        M.dimension(environment, "source_scalars", block.size())
+        M.dimension(environment, "utf16_units", Text.utf16Units(block))
+        if(result.colored) { M.dimension(environment, "runs", result.runs.size()) }
+        requireColored(block, result)
+
+        // The production code-block projection over the same block with a
+        // fresh budget, measured separately.
+        blockBudget: Highlighting.makeBudget()
+        node: M.measure(environment, "highlight_code_block_large", () => {
+            Highlighting.codeBlock(block, "protos", blockBudget, WebsiteMarkdown.presentText)
+        })
+        html: Html.render(node, limits: %{ "maxOutputBytes": 4194304 })
+        M.dimension(environment, "html_bytes", Encoding.UTF8.encode(html).size())
+        Assertions.require(Text.contains(html, "code-block highlighted"))
+        Assertions.require(!Text.contains(html, "&&"))
+    })
+]
+
+tests.freeze()

@@ -65,10 +65,10 @@ repository renders, navigates and serves it without maintaining a content fork.
 
 ## Protos source conventions
 
-- `Site/*.protos` and `tests/native/*.protos` are SOURCE helpers with bare
+- `Site/*.protos` and `tests/**/*.protos` are SOURCE files with bare
   top-level bindings, imported with exact relative paths such as
   `import("./Http.protos")`. Only package MODULE initializers (`Main`,
-  `Handler`, `WebsiteTests`, `TransportTests`) publish with `this.name:`.
+  `Handler`, `TransportTests`) publish with `this.name:`.
 - Arrays are fixed-size. Variable-size results are built with
   `Site/ArrayAccumulator.protos` (chunk merging, order preserving); small
   bounded copies use `std:collections/array` (`append`, `filter`, `map`,
@@ -85,7 +85,9 @@ repository renders, navigates and serves it without maintaining a content fork.
 ## Application package
 
 - `package.toml` / `protos.lock`: the dependency-free website package,
-  exporting `Main`, `Handler`, `WebsiteTests` and `TransportTests`.
+  exporting `Main`, `Handler` and `TransportTests`. Test Tool suites are
+  registered in `tests.toml`, not exported. The dependency-free resolution
+  input contains no exports, so `protos.lock` is unchanged by export edits.
 - `protos-runtime.lock.json`: Native runtime `0.4.272-SNAPSHOT`,
   revision `6c4f3070b1f5ff17867de276f534bf032d51a221`, Linux amd64.
 - Lexer and highlighting are provided by the installed Standard Library:
@@ -107,13 +109,13 @@ This is not a wire-level access log.
 
 Order: prepare, check, test, run, smoke. Preparation uses Bash,
 jq, OpenSSL and standard Linux utilities. Python is required only by
-the external acceptance and test fixtures, not to prepare, build or
-run the production image.
+the external loopback transport fixture server and the production smoke
+checks, not to prepare, build, test or run the production image.
 
 ```sh
 make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 make check
-make test PROTOS=/home/guille/.local/bin/protos   # protos run WebsiteTests + repository checks
+make test PROTOS=/home/guille/.local/bin/protos   # protos test: functional + repository groups
 make run PROTOS=/home/guille/.local/bin/protos    # http://127.0.0.1:18080/
 ```
 
@@ -132,25 +134,208 @@ Readiness (`PROTOS_WEBSITE_READY` and `GET /healthz`) depends only on local
 hosting and fixed assets, never on GitHub. Static pages stay available when
 upstreams are unavailable; upstream-dependent pages answer 503.
 
-## WebsiteTests and acceptance
+## Tests
 
-Three distinct layers:
+### Runtime prerequisite
 
-1. **Deterministic unit and normalization tests** — `make test-native`
-   (`protos run WebsiteTests`, no grants). Upstream-shaped fixtures
-   (`tests/native/Fixtures.protos`: commit, tree, raw source, releases, Atom,
-   issues, actions, D064 index/manifest/layer with matching digests) feed the
-   real normalization and admission functions; outbound coordination uses
-   test-created fake exchanges and a fake Timing that answers the response or
-   signals `DeadlineExceeded`, as the real `observeUntil` does.
-2. **Real transport contract tests** — `make test-transport` runs the
-   test-only `TransportTests` entry (`--allow-network --allow-resolver
-   --allow-timing`) against `tests/support/fixture_server.py` on loopback:
-   success, delayed response past the deadline, cancellation and the
-   original Future's terminal outcome, connection closure, late response.
-   The website itself never contacts this server.
-3. **Website smoke tests against real upstreams** — `make smoke` (and
-   `make smoke-fixture` for a service started without upstream reachability).
+The suites run on the standard Protos Test Tool, `protos test` (TOOL017,
+decision D278-C1). They require a Protos runtime that contains TOOL017.
+At task allocation the latest published public prerelease was `v0.4.272`,
+which does **not** include TOOL017 and cannot run project tests. TOOL017
+is merged into Protos main; its availability in a published Native
+distribution is a separate release concern. `protos-runtime.lock.json`
+still records the validated application runtime and has not been changed
+to claim otherwise. There is no fallback to the removed private runner or
+to any other execution route on older runtimes.
+
+Every Makefile test target first runs `make test-tool-check`, a
+discovery-only capability probe:
+
+```sh
+protos test --project . \
+    --group default \
+    --file tests/native/UtilitiesTest.protos \
+    --list-cases
+```
+
+Older Test Tools (including `v0.4.272`) silently ignore unknown options
+such as `--project` and `--group`, so an unqualified invocation could run
+the official Protos repository corpus instead of the website suites. The
+website-local `--file` selector cannot match that corpus. The probe
+captures the command result first, fails on a non-zero exit, and then
+requires (with `jq`) a `protos.test.cases/v1` listing whose non-empty
+`cases` Array contains only non-empty String `ref`s. CaseRefs stay opaque
+and no Test body runs. Any other answer rejects the runtime with a clear
+error. No version-number heuristic is used, so compatible SNAPSHOT
+runtimes are accepted.
+
+### Architecture
+
+- **Registration.** The root `tests.toml` (`test-manifest-version = 1`)
+  registers every test SOURCE in exactly one group: `default` (functional),
+  `repository` and `performance`. Registration and declaration order give
+  the logical order. Support sources (`tests/native/Support.protos`,
+  `tests/native/Fixtures.protos`, `tests/repository/RepositorySupport.protos`,
+  `tests/performance/Fixtures.protos`, `tests/performance/Measurement.protos`)
+  are imported, never registered.
+- **Cases.** Every registered SOURCE exposes a frozen `tests` Array of
+  named standard `Test` values (`std:test/test`). Assertions are the
+  canonical `Assertions.require` and `Assertions.signals`
+  (`std:test/assertions`); former assertion messages are kept as adjacent
+  comments. There is no website-specific runner, assertion façade,
+  discovery, aggregation or output formatting.
+- **Isolation.** Discovery evaluates declarations without running Test
+  bodies. Each Case runs in a fresh semantic Process; no Case depends on
+  another Case or on execution order.
+- **Explicit grants.** No ambient capability exists. A Case receives one
+  `environment` argument: `stdout`/`stderr` always,
+  `environment.filesystem` only with `--fixtures DIR` (read-only, confined
+  to DIR) and `environment.timing` only with `--allow-timing`. Network,
+  Resolver, Clock, Entropy and process execution are never granted.
+- **Parallelism, selection and sharding.** `--jobs N` runs Cases in
+  parallel; `--file`, `--directory` and `--case CASE_REF` select exactly;
+  `--list-cases` prints every CaseRef; `--shard-count N --shard-run K`
+  partitions the logical order. Captured output of successful Cases is
+  shown with `--show-output`.
+- **Group-specific selection.** The Makefile forwards official selectors
+  unchanged through `NATIVE_TEST_ARGS`, `REPOSITORY_TEST_ARGS` and
+  `PERFORMANCE_TEST_ARGS`, each applied only to its own group. `TEST_ARGS`
+  is a convenience alias accepted only by an individual group target;
+  aggregate `make test` and `make check` reject a non-empty `TEST_ARGS`, so
+  a functional `--file` never reaches repository Cases and a CaseRef never
+  reaches the wrong group. CaseRefs are never parsed and there is no
+  website-specific sharding.
+- **Listing.** `make test-list` prints one ordinary Test Tool JSON listing
+  for the single group named by `LIST_GROUP` (default `default`); groups
+  are listed independently, never concatenated.
+
+```sh
+make test                          # functional + repository groups
+make test-native TEST_JOBS=8       # functional group
+make test-repository               # repository group, read-only checkout
+make test-performance              # performance group, serial, timed
+make test-list LIST_GROUP=default
+make test-list LIST_GROUP=repository
+make test-list LIST_GROUP=performance
+make test-native TEST_ARGS='--file tests/native/MarkdownTest.protos'
+make test NATIVE_TEST_ARGS='--shard-count 4 --shard-run 1' REPOSITORY_TEST_ARGS='--case CASE_REF'
+```
+
+```sh
+protos test --project . --jobs 8
+
+protos test --project . \
+    --file tests/native/MarkdownTest.protos
+
+protos test --project . --list-cases
+
+protos test --project . \
+    --group repository --fixtures .
+
+protos test --project . \
+    --group performance \
+    --allow-timing \
+    --fixtures tests/fixtures \
+    --show-output \
+    --jobs 1
+
+protos test --project . \
+    --shard-count 4 --shard-run 1 --jobs 2
+```
+
+### Functional group (`default`, no grants)
+
+Ten suites under `tests/native/` with 91 Cases: Utilities (11), Http (7),
+Catalog (10), Cache (6), Outbound (8), D064 (8), Markdown (11),
+Highlighting (5), LiveData (9) and Routes (16). Upstream-shaped fixtures
+(`tests/native/Fixtures.protos`: commit, tree, raw source, releases, Atom,
+issues, actions, D064 index/manifest/layer with matching digests) feed the
+real normalization and admission functions; outbound coordination uses
+test-created fake exchanges and a fake Timing that answers the response or
+signals `DeadlineExceeded`, as the real `observeUntil` does.
+
+### Repository group (`--fixtures .`)
+
+Four suites under `tests/repository/` replace the former Python acceptance
+module. They read only named repository files and deliberately selected
+SOURCE directories through the read-only Case filesystem:
+
+- `PackageContractTest`: package identity, exact dependency-free
+  `protos.lock` (recomputed SHA-256 of the resolution input), runtime lock,
+  required application modules, Standard Library lexer/highlighter
+  ownership, `.dockerignore` prepared-data admission, removed Node/Astro
+  paths.
+- `SourceContractTest`: relative SOURCE imports, forbidden unsupported API
+  assumptions, no ambient `print` in imported SOURCE, zero-argument
+  bootstrap, no external dependency or Protos checkout, and the Test Tool
+  architecture: `tests.toml` is parsed structurally with the Standard
+  Library TOML 1.0 parser (`std:toml/toml`) and its root fields, version,
+  three groups and exact ordered inventory of 20 unique regular-file
+  sources are compared; support sources and `TransportTests` stay
+  unregistered; the private runner and `WebsiteTests` export are removed;
+  Makefile routes. Every `Files.glob` match must be a regular file.
+- `HistoricalRoutesTest`: the 123 audited routes, classifications,
+  dispositions, registry parity with `Site/LegacyRoutes.protos`, the exact
+  14 published API mappings and the nine retired routes.
+- `BrowserSafetyTest`: progressive navigation and theme controls, no
+  hidden navigation without JavaScript (the former Python pattern compiled
+  with `std:regex/regex`, using `(?:\A|\n)` and `[\s\u{1C}-\u{1F}]` for
+  Python multiline and whitespace semantics), navigation destinations, no unsafe
+  DOM sinks, analytics identity, community links, canonical origin.
+
+### Performance group (`--allow-timing --fixtures tests/fixtures`)
+
+Offline, deterministic workloads over synthetic repository-owned fixtures
+(`tests/performance/Fixtures.protos`,
+`tests/fixtures/performance/highlighting-sample.protos.txt`). Every
+workload is a standard Test calling the real production function; each
+Case verifies semantic results and prints `phase=<name> elapsed_ns=<n>` and
+`<dimension>=<n>` lines. No expected timings or thresholds exist.
+
+| Suite | Workload and dimensions | Measured phases | Correctness assertions |
+|---|---|---|---|
+| `JsonPerformance` | small (36 documents, 100 entries) and large (598 documents, 5,598 entries, about 1.6 MB) GitHub-shaped recursive trees; `input_bytes`, `tree_items` | `json_parse` (`Json.parseBytes`) | exact byte count, root identity, truncated flag, item count, first/middle/last entries with String and Integer fields |
+| `CatalogPerformance` | same trees | `commit_normalize`, `catalog_parse_and_admit` (sync and async), `catalog_envelope`, `catalog_lookup_representative`, `catalog_lookup_all` | identities, exact count, sorted order, family/relative paths verified through one temporary path Map (no exhaustive linear lookups), production `entryFor` for first/middle/last, exclusion of symlink/oversized/extension/non-family/tree entries, sync/async parity, stable representation bytes, lookups |
+| `MarkdownPerformance` | large front matter (CRLF, supplementary scalars); small and large (110–150 KB) CommonMark/GFM documents; `source_bytes`, `source_scalars`, `sections`, `headings`, `html_bytes` | `front_matter`, `markdown_parse`, `markdown_project`, `markdown_render` | exact metadata and body, heading identities and duplicate disambiguation, markers, tables, task lists, safe and inert links, inert raw HTML, Unicode, highlighted fences |
+| `HighlightingPerformance` | representative Protos sample and a large valid block within the per-block limits; `source_scalars`, `utf16_units`, `runs`, `html_bytes` | `highlight_runs`, `highlight_code_block`, `highlight_runs_large`, `highlight_code_block_large` | colored result (a budget refusal fails), exact reconstruction, token roles/classes, escaping, Unicode, budget accounting |
+| `RenderingPerformance` | large canonical Markdown document and the large catalog; `source_bytes`, `page_bytes` | `render_page`, `document_select`, `document_normalize`, `page_model_with_markdown`, `representation_sha256`, `catalog_page_model`, `catalog_render_page`, `document_pipeline` | canonical URL, revision provenance, source path, markers, escaping, page bound, identical SHA-256 content identity across renderings |
+| `CachePerformance` | 2,000 × 1 KiB representation records whose keys and content identities are built before measurement; `operations`, `payload_bytes`, `cache_entries`, `retained_bytes` | `cache_insert`, `cache_fresh_hits`, `cache_insert_entry_pressure`, `cache_insert_byte_pressure` | exact hits, retained identities and payloads, LRU eviction, entry and byte bounds, logical freshness and expiry |
+
+Interpretation:
+
+- Fixture construction happens inside the Case but before its measured
+  interval, so timings cover only the named production operation.
+  Contiguous phases are timed back to back and reported afterwards.
+- `Pages.document` includes Markdown parsing and projection, and
+  `Catalog.admitTree` includes JSON parsing; their phases are labelled so.
+- Performance runs are serial by default (`PERFORMANCE_TEST_JOBS=1`) to
+  avoid contention between workloads, and are separate from the functional
+  group so ordinary test runs stay fast and are never perturbed by timing
+  workloads. `make test` and `make check` never run them.
+- Each Case runs in a fresh Process: timings include cold-process effects
+  and are not equivalent to warmed, long-running production throughput.
+- Synthetic fixtures approximate the shape of the real workload; they do
+  not establish production latency.
+- No elapsed-time thresholds are introduced yet: thresholds need a
+  recorded baseline on a published TOOL017 runtime and a stable reference
+  machine, which do not exist at this point.
+
+### Real transport tests and production smoke checks
+
+These remain separate integration entries:
+
+1. **Real transport contract tests** — `make test-transport` runs the
+   test-only `TransportTests` package entry (`--allow-network
+   --allow-resolver --allow-timing`) against `tests/support/fixture_server.py`
+   on loopback: success, delayed response past the deadline, cancellation
+   and the original Future's terminal outcome, connection closure, late
+   response. They stay outside `protos test` because the Test Tool grants
+   no Network or Resolver capability and a Case cannot start the external
+   fixture server; simulated transport would not provide equivalent
+   coverage. The website itself never contacts this server.
+2. **Website smoke tests against a running service** — `make smoke` (and
+   `make smoke-fixture` for a service started without upstream
+   reachability).
 
 ```sh
 make check
@@ -168,6 +353,9 @@ slow-client/disconnect scenario whose behavior is recorded, not assumed.
 
 ### Local acceptance evidence
 
+Historical evidence, recorded with the former private runner
+(`protos run WebsiteTests`) and the former Python repository checks before
+the Test Tool migration; it has not been re-recorded for the current suites.
 The Native development runtime recorded in `protos-runtime.lock.json`
 was used for the following checks:
 

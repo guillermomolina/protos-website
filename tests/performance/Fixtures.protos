@@ -1,0 +1,439 @@
+// Deterministic synthetic workloads for the `performance` test group.
+//
+// Every workload is repository-owned and reproducible: identities, paths,
+// sizes and text are pure functions of fixed indices. Nothing is downloaded
+// or copied from an upstream repository, and no live response is stored.
+// Builders are called inside a Case before its measured interval; nothing
+// here is evaluated during Test discovery except constant declarations.
+// This source is not registered in tests.toml.
+
+Files: import("std:io/files")
+Acc: import("../../Site/ArrayAccumulator.protos")
+Text: import("../../Site/Text.protos")
+
+// ---------------------------------------------------------------------------
+// Identities
+
+hexWidth: (value, width) => {
+    digits: ""
+    remaining: value
+    index: 0
+    while(index < width) {
+        digits = Text.hexDigits[remaining.mod(16)] + digits
+        remaining = remaining.div(16)
+        index = index + 1
+    }
+    digits
+}
+
+pad: (value, width) => {
+    digits: Text.decimal(value)
+    if(digits.size() >= width) { ^digits }
+    Text.repeat("0", width - digits.size()) + digits
+}
+
+// Stable synthetic 40-character lowercase hexadecimal identity.
+identity: (prefix, index) => { Text.repeat(prefix, 4) + hexWidth(index, 8) }
+
+revisionFor: (scale) => { identity("7e57c0de", scale) }
+treeShaFor: (scale) => { identity("dec0ded1", scale) }
+blobSha: (index) => { identity("b10b5eed", index) }
+
+// Realistic name stems of varying length (ASCII, valid path segments).
+stems: [
+    "array", "string-builder", "collections-overview", "io", "process-streams",
+    "network-endpoints", "text-encoding-utf16", "uri", "math-integer-division",
+    "actors", "futures-and-timing", "html-rendering", "markdown", "csv",
+    "crypto-sha256", "json-tree"
+]
+
+stem: (index) => { stems[index.mod(stems.size())] }
+
+// ---------------------------------------------------------------------------
+// GitHub recursive-tree-shaped catalog workload
+//
+// Item templates follow the GitHub recursive tree response. Byte lengths of
+// the fixed template parts (all ASCII):
+//   blob item: 209 + path + decimal(size)
+//   tree item: 201 + path
+//   envelope:  189, plus one comma between items
+
+apiBase: "https://api.github.com/repos/guillermomolina/protos"
+
+blobItem: (path, mode, sha, size) => {
+    Text.join(Array(
+        "{\"path\":\"", path, "\",\"mode\":\"", mode, "\",\"type\":\"blob\",\"sha\":\"", sha,
+        "\",\"size\":", Text.decimal(size), ",\"url\":\"", apiBase, "/git/blobs/", sha, "\"}"
+    ), "")
+}
+
+treeItem: (path, sha) => {
+    Text.join(Array(
+        "{\"path\":\"", path, "\",\"mode\":\"040000\",\"type\":\"tree\",\"sha\":\"", sha,
+        "\",\"url\":\"", apiBase, "/git/trees/", sha, "\"}"
+    ), "")
+}
+
+// Small and large workload shapes. The large shape reproduces the
+// diagnosed production workload: 598 admitted documents within roughly
+// 1.6 MB of tree JSON.
+scales: %{
+    "small": {
+        scale: 1
+        spec: 4
+        guide: 4
+        tutorialGroups: 2
+        tutorialFiles: 3
+        exampleGroups: 2
+        exampleFiles: 3
+        libraryModules: 4
+        libraryFiles: 4
+        others: 64
+    }
+    "large": {
+        scale: 2
+        spec: 40
+        guide: 30
+        tutorialGroups: 20
+        tutorialFiles: 6
+        exampleGroups: 10
+        exampleFiles: 8
+        libraryModules: 41
+        libraryFiles: 8
+        others: 5000
+    }
+}
+
+extension: (index) => { if(index.mod(2) == 0) { ".md" } else { ".protos" } }
+
+documentSize: (index) => { 256 + (index * 131).mod(40000) }
+
+// Admitted document descriptors in generation order:
+// { family, path, relative, size, sha }.
+documents: (shape) => {
+    acc: Acc.create()
+    add: (family, root, relative) => {
+        index: Acc.size(acc)
+        Acc.append(acc, {
+            family: family
+            path: root + "/" + relative
+            relative: relative
+            size: documentSize(index)
+            sha: blobSha(index)
+        })
+        null
+    }
+    k: 0
+    while(k < shape.spec) {
+        add("spec", "spec", pad(k, 3) + "-" + stem(k) + ".md")
+        k = k + 1
+    }
+    k = 0
+    while(k < shape.guide) {
+        add("guide", "docs/guide", pad(k, 3) + "-" + stem(k + 3) + ".md")
+        k = k + 1
+    }
+    g: 0
+    while(g < shape.tutorialGroups) {
+        f: 0
+        while(f < shape.tutorialFiles) {
+            add("tutorials", "protos/tutorials",
+                pad(g, 2) + "-" + stem(g) + "/" + pad(f, 2) + "-" + stem(g + f) + extension(f))
+            f = f + 1
+        }
+        g = g + 1
+    }
+    g = 0
+    while(g < shape.exampleGroups) {
+        f: 0
+        while(f < shape.exampleFiles) {
+            add("examples", "protos/examples",
+                pad(g, 2) + "-" + stem(g + 5) + "/" + pad(f, 2) + "-" + stem(g + f + 7) + extension(f))
+            f = f + 1
+        }
+        g = g + 1
+    }
+    m: 0
+    while(m < shape.libraryModules) {
+        f: 0
+        while(f < shape.libraryFiles) {
+            add("library", "protos/lib",
+                "m" + pad(m, 2) + "-" + stem(m) + "/f" + pad(f, 2) + "-" + stem(m + f + 1) + extension(f))
+            f = f + 1
+        }
+        m = m + 1
+    }
+    Acc.finish(acc)
+}
+
+// Valid tree entries that are never admitted as documents:
+// { path, mode, type, sha, size (null for trees), reason }.
+otherEntry: (path, mode, type, sha, size, reason) => {
+    {
+        path: path
+        mode: mode
+        type: type
+        sha: sha
+        size: size
+        reason: reason
+    }
+}
+
+others: (shape) => {
+    acc: Acc.create()
+    j: 0
+    while(j < shape.others) {
+        sha: blobSha(100000 + j)
+        directory: "protos/src/main/java/org/protos/pkg" + pad(j.div(10), 3) + "-" + stem(j.div(10))
+        entry: if(j.mod(100) == 5) {
+            otherEntry("spec/link-" + pad(j, 4) + ".md", "120000", "blob", sha, 32, "symlink")
+        } else { if(j.mod(100) == 55) {
+            otherEntry("protos/lib/large-" + pad(j, 4) + ".md", "100644", "blob", sha, 600000 + j, "oversized")
+        } else { if(j.mod(50) == 25) {
+            otherEntry("docs/guide/images/diagram-" + pad(j, 4) + ".svg", "100644", "blob", sha, 2048 + j, "extension")
+        } else { if(j.mod(10) == 0) {
+            otherEntry(directory, "040000", "tree", sha, null, "tree")
+        } else {
+            otherEntry(directory + "/Node" + pad(j, 4) + "-" + stem(j) + ".java", "100644", "blob", sha,
+                1000 + (j * 37).mod(50000), "outside-families")
+        } } } }
+        Acc.append(acc, entry)
+        j = j + 1
+    }
+    Acc.finish(acc)
+}
+
+// Complete tree workload:
+// { name, revision, treeSha, commit, bytes, expectedBytes, items, documents }.
+// `items` lists every tree entry in response order as
+// { path, mode, type, sha, size }.
+tree: (name) => {
+    shape: scales[name]
+    revision: revisionFor(shape.scale)
+    treeSha: treeShaFor(shape.scale)
+    docs: documents(shape)
+    rest: others(shape)
+
+    items: Acc.create()
+    texts: Acc.create()
+    expected: 189
+    for(doc in docs) {
+        Acc.append(items, {
+            path: doc.path
+            mode: "100644"
+            type: "blob"
+            sha: doc.sha
+            size: doc.size
+        })
+        Acc.append(texts, blobItem(doc.path, "100644", doc.sha, doc.size))
+        expected = expected + 209 + doc.path.size() + Text.decimal(doc.size).size()
+    }
+    for(other in rest) {
+        Acc.append(items, other)
+        if(other.type == "tree") {
+            Acc.append(texts, treeItem(other.path, other.sha))
+            expected = expected + 201 + other.path.size()
+        } else {
+            Acc.append(texts, blobItem(other.path, other.mode, other.sha, other.size))
+            expected = expected + 209 + other.path.size() + Text.decimal(other.size).size()
+        }
+    }
+    count: Acc.size(texts)
+    expected = expected + count - 1
+
+    body: Text.join(Array(
+        "{\"sha\":\"", treeSha, "\",\"url\":\"", apiBase, "/git/trees/", treeSha, "\",\"tree\":[",
+        Text.join(Acc.finish(texts), ","),
+        "],\"truncated\":false}"
+    ), "")
+
+    {
+        name: name
+        revision: revision
+        treeSha: treeSha
+        commit: Encoding.UTF8.encode(Text.join(Array(
+            "{\"sha\":\"", revision, "\",",
+            "\"html_url\":\"https://github.com/guillermomolina/protos/commit/", revision, "\",",
+            "\"commit\":{\"tree\":{\"sha\":\"", treeSha, "\"}}}"
+        ), ""))
+        bytes: Encoding.UTF8.encode(body)
+        expectedBytes: expected
+        items: Acc.finish(items)
+        documents: docs
+        others: rest
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Markdown workloads
+
+markerBegin: "PERF-MARKER-BEGIN"
+markerMiddle: "PERF-MARKER-MIDDLE"
+markerEnd: "PERF-MARKER-END"
+
+// Path and catalog for website Markdown contexts; the relative link target
+// docs/guide/intro.md is a catalog document.
+documentPath: "spec/PERFORMANCE.md"
+
+markdownCatalog: (revision, size) => {
+    {
+        revision: revision
+        treeSha: treeShaFor(9)
+        entries: Array(
+            {
+                family: "guide"
+                path: "docs/guide/intro.md"
+                relative: "intro.md"
+                type: "blob"
+                blobSha: blobSha(900001)
+                size: 1
+            },
+            {
+                family: "spec"
+                path: documentPath
+                relative: "PERFORMANCE.md"
+                type: "blob"
+                blobSha: blobSha(900002)
+                size: size
+            }
+        )
+    }
+}
+
+protosSnippet: Text.join(Array(
+    "// Fence " + "workload",
+    "counter: {",
+    "    count: 0",
+    "    increment: (step) => {",
+    "        this.count = this.count + step * 2 - 1",
+    "        this",
+    "    }",
+    "}",
+    "label: \"año \\\"quoted\\\" \\n\"",
+    "ok: counter.increment(3).count >= 5 && true"
+), "\n")
+
+sectionMarker: (index, count) => {
+    if(index == 0) { ^markerBegin }
+    if(index == count.div(2)) { ^markerMiddle }
+    if(index == count - 1) { ^markerEnd }
+    null
+}
+
+// One deterministic section: unique and repeated headings, Unicode text,
+// nested lists, a table, a task list, blockquotes, links, autolinks, inert
+// raw HTML, unsafe schemes and (every fourth section) a Protos fence.
+markdownSection: (index, count) => {
+    n: Text.decimal(index)
+    lines: Acc.create()
+    add: (...values) => {
+        for(value in values) { Acc.append(lines, value) }
+        null
+    }
+    add("## Section " + n + ": " + stem(index), "", "## Overview", "")
+    marker: sectionMarker(index, count)
+    if(marker != null) { add("Visible marker " + marker + ".", "") }
+    add(
+        "Año próximo — naïve café, 漢字 and \u{1f600} in section " + n +
+            ". This paragraph has **strong**, *emphasis*, `code " + n + "` and ~~struck~~ text.",
+        "It links [the guide](../docs/guide/intro.md#start), [an absolute page](https://example.com/docs/" + n +
+            "), <https://example.org/section/" + n + "> and www.protoslang.com/learn/" + n + ".",
+        "Unsafe [script link](javascript:alert(" + n + ")) and [data link](data:text/html," + n + ") stay inert.",
+        "",
+        "- first item " + n,
+        "  - nested item",
+        "    - deeper item with `inline` code",
+        "- second item",
+        "",
+        "1. ordered one",
+        "2. ordered two",
+        "",
+        "- [x] completed task " + n,
+        "- [ ] open task " + n,
+        "",
+        "> Quoted text " + n + " with *emphasis*.",
+        ">",
+        "> > Nested quotation.",
+        "",
+        "| Name | Value | Note |",
+        "|:-----|------:|:----:|",
+        "| row" + n + " | " + n + " | ✓ |",
+        "| beta | 2 | é |",
+        "",
+        "<div class=\"raw\">raw block " + n + "</div>",
+        "",
+        "Inline <b>raw " + n + "</b> and <script>alert(" + n + ")</script> remain text.",
+        ""
+    )
+    if(index.mod(4) == 0) {
+        add("```protos", protosSnippet, "```", "")
+    }
+    Text.join(Acc.finish(lines), "\n")
+}
+
+frontMatterHeader: "---\ntitle: \"Rendimiento — Protos\"\ndescription: Synthetic performance document ✓\n---\n"
+
+// Sections needed for roughly `targetBytes` of UTF-8 body (one four-section
+// cycle includes one Protos fence).
+sectionCount: (targetBytes) => {
+    cycle: 0
+    index: 1
+    while(index <= 4) {
+        cycle = cycle + Encoding.UTF8.encode(markdownSection(index, 1000)).size() + 1
+        index = index + 1
+    }
+    (targetBytes * 4).div(cycle)
+}
+
+// { source, body, sections, title, description }. `source` carries front
+// matter; `body` is the Markdown body after it.
+markdown: (targetBytes) => {
+    // At least three sections keep the three markers distinct.
+    count: sectionCount(targetBytes)
+    if(count < 3) { count = 3 }
+    sections: Acc.create()
+    Acc.append(sections, "# Synthetic performance document\n")
+    index: 0
+    while(index < count) {
+        Acc.append(sections, markdownSection(index, count))
+        index = index + 1
+    }
+    body: Text.join(Acc.finish(sections), "\n")
+    {
+        source: frontMatterHeader + body
+        body: body
+        sections: count
+        title: "Rendimiento — Protos"
+        description: "Synthetic performance document ✓"
+    }
+}
+
+largeMarkdown: () => { markdown(128000) }
+smallMarkdown: () => { markdown(10000) }
+
+// Large front matter with a Unicode, supplementary-scalar and CRLF body.
+largeFrontMatter: () => {
+    body: "\r\n# Año próximo\r\n\r\n" +
+        Text.repeat("Línea con acentos — pingüino 漢字 \u{1f600} y CRLF.\r\n", 2600) +
+        "\u{feff}é漢\u{1f600}\r\n"
+    {
+        source: "---\ntitle: \"Título largo\"\ndescription: Descripción ✓\n---\n" + body
+        body: body
+        title: "Título largo"
+        description: "Descripción ✓"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Highlighting workload (data file read through the granted fixtures
+// filesystem rooted at tests/fixtures).
+
+highlightingSampleName: "highlighting-sample.protos.txt"
+
+highlightingSample: (filesystem) => {
+    Files.readAllText(
+        filesystem,
+        Path.relative().child("performance").child(highlightingSampleName),
+        Encoding.UTF8
+    ).value()
+}

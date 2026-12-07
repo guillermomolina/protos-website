@@ -2,7 +2,9 @@
 // deterministic fixtures whose digests match (computed with std:crypto).
 
 Arrays: import("std:collections/array")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 F: import("./Fixtures.protos")
 Text: import("../../Site/Text.protos")
 Http: import("../../Site/Http.protos")
@@ -10,25 +12,23 @@ Json: import("../../Site/Json.protos")
 D064: import("../../Site/D064.protos")
 Service: import("../../Site/Service.protos")
 
-other: A.repeat("2", 40)
-tokenBody: A.utf8("{\"token\":\"abcdefghijklmnopqrstuvwxyz\"}")
+other: Support.repeat("2", 40)
+tokenBody: Support.utf8("{\"token\":\"abcdefghijklmnopqrstuvwxyz\"}")
 cdn: "https://pkg-containers.githubusercontent.com/ghcr1/blobs/sha256-x"
 
 lockWith: (manifest) => { F.lockFor(manifest, F.d064().contentHex) }
 
 tests: [
-    ["parallel publication admission preserves authentication and model", () => {
+    Test("parallel publication admission preserves authentication and model", () => {
         f: F.d064()
         index: D064.admitIndexAsync(
             F.d064Index(F.d064Revision, Array(f.lock))
         ).value()
 
-        A.check(index.ok, "index admitted")
-        A.equal(
-            index.active.d064ManifestDigest,
-            f.lock.d064ManifestDigest,
-            "manifest identity retained"
-        )
+        // Index admitted.
+        Assertions.require(index.ok)
+        // Manifest identity retained.
+        Assertions.require(index.active.d064ManifestDigest == f.lock.d064ManifestDigest)
 
         admission: D064.admitManifest(index.active, f.manifest).admission
 
@@ -36,38 +36,42 @@ tests: [
             admission, f.document
         ).value()
 
-        A.check(result.ok, "publication admitted")
-        A.equal(result.model.revision, F.d064Revision, "independent revision")
+        // Publication admitted.
+        Assertions.require(result.ok)
+        // Independent revision.
+        Assertions.require(result.model.revision == F.d064Revision)
 
         expected: D064.admitDocument(admission, f.document)
 
-        A.equal(
-            Text.decodeExact(D064.envelope("fresh", f.lock, result.root)),
-            Text.decodeExact(D064.envelope("fresh", f.lock, expected.root)),
-            "authenticated document retained"
+        // Authenticated document retained.
+        Assertions.require(
+            Text.decodeExact(D064.envelope("fresh", f.lock, result.root)) ==
+                Text.decodeExact(D064.envelope("fresh", f.lock, expected.root))
         )
 
         uri: D064.moduleNamed(result.model, "std:uri")
-        A.check(uri != null, "module retained")
-        A.equal(uri.symbols[0].callable.parameters[0], "reference", "callable facts")
+        // Module retained.
+        Assertions.require(uri != null)
+        // Callable facts.
+        Assertions.require(uri.symbols[0].callable.parameters[0] == "reference")
 
-        A.equal(
+        // Wrong content rejected before model construction.
+        Assertions.require(
             D064.admitPublicationAsync(
                 admission, F.d064Document(other)
-            ).value().reason,
-            "document-digest",
-            "wrong content rejected before model construction"
+            ).value().reason ==
+                "document-digest"
         )
 
-        A.equal(
+        // Invalid active revision.
+        Assertions.require(
             D064.admitIndexAsync(
                 F.d064Index(other, Array(f.lock))
-            ).value().reason,
-            "active-not-published",
-            "invalid active revision"
+            ).value().reason ==
+                "active-not-published"
         )
-    }],
-    ["publication loader retains authenticated cached model", () => {
+    }),
+    Test("publication loader retains authenticated cached model", () => {
         f: F.d064()
         calls: 0
 
@@ -86,81 +90,117 @@ tests: [
                 calls = calls + 1
 
                 if(url == D064.indexUrl) {
-                    ^A.got(200, Array(), F.d064Index(
+                    ^Support.got(200, Array(), F.d064Index(
                         F.d064Revision, Array(f.lock)
                     ))
                 }
                 if(url == D064.tokenUrl) {
-                    ^A.got(200, Array(), tokenBody)
+                    ^Support.got(200, Array(), tokenBody)
                 }
                 if(url == D064.manifestUrl(f.lock)) {
-                    ^A.got(200, Array(), f.manifest)
+                    ^Support.got(200, Array(), f.manifest)
                 }
-                A.equal(
-                    url,
-                    D064.registry + "/blobs/sha256:" + f.contentHex,
-                    "exact authenticated layer"
-                )
-                A.got(200, Array(), f.document)
+                // Exact authenticated layer.
+                Assertions.require(url == (D064.registry + "/blobs/sha256:" + f.contentHex))
+                Support.got(200, Array(), f.document)
             }
         }
 
         generation: service.metadata.nextGeneration("d064")
         first: service.runRefresh("d064", generation)
 
-        A.check(first.ok, "actual publication loader completed")
-        A.equal(first.identity, f.lock.d064ManifestDigest, "cache identity")
-        A.equal(first.cost, f.document.size() * 3, "cache accounting")
-        A.equal(calls, 4, "index token manifest document")
+        // Actual publication loader completed.
+        Assertions.require(first.ok)
+        // Cache identity.
+        Assertions.require(first.identity == f.lock.d064ManifestDigest)
+        // Cache accounting.
+        Assertions.require(first.cost == (f.document.size() * 3))
+        // Index token manifest document.
+        Assertions.require(calls == 4)
 
         second: service.loadD064()
 
-        A.check(second.ok, "authenticated publication reused")
-        A.equal(calls, 5, "only index requested again")
-        A.equal(second.payload.model.revision, F.d064Revision, "publication revision")
-        A.check(
-            D064.moduleNamed(second.payload.model, "std:uri") != null,
-            "cached model retained"
+        // Authenticated publication reused.
+        Assertions.require(second.ok)
+        // Only index requested again.
+        Assertions.require(calls == 5)
+        // Publication revision.
+        Assertions.require(second.payload.model.revision == F.d064Revision)
+        // Cached model retained.
+        Assertions.require(D064.moduleNamed(second.payload.model, "std:uri") != null)
+    }),
+    Test("publication index admission", () => {
+        f: F.d064()
+        // Valid index.
+        Assertions.require(D064.admitIndex(F.d064Index(F.d064Revision, Array(f.lock))).ok)
+        // Wrong active revision.
+        Assertions.require(
+            D064.admitIndex(F.d064Index(other, Array(f.lock))).reason ==
+                "active-not-published"
         )
-    }],
-    ["publication index admission", () => {
+        // Duplicate identity.
+        Assertions.require(
+            D064.admitIndex(F.d064Index(F.d064Revision, Array(f.lock, f.lock))).reason ==
+                "duplicate-publication"
+        )
+        // Invalid index.
+        Assertions.require(!D064.admitIndex(Support.utf8("{\"schemaVersion\":1}")).ok)
+    }),
+    Test("manifest admission", () => {
         f: F.d064()
-        A.check(D064.admitIndex(F.d064Index(F.d064Revision, Array(f.lock))).ok, "valid index")
-        A.equal(D064.admitIndex(F.d064Index(other, Array(f.lock))).reason, "active-not-published", "wrong active revision")
-        A.equal(D064.admitIndex(F.d064Index(F.d064Revision, Array(f.lock, f.lock))).reason, "duplicate-publication", "duplicate identity")
-        A.check(!D064.admitIndex(A.utf8("{\"schemaVersion\":1}")).ok, "invalid index")
-    }],
-    ["manifest admission", () => {
-        f: F.d064()
-        A.check(D064.admitManifest(f.lock, f.manifest).ok, "valid manifest")
-        A.equal(D064.admitManifest(f.lock, A.utf8("{}")).reason, "manifest-digest", "wrong manifest digest")
+        // Valid manifest.
+        Assertions.require(D064.admitManifest(f.lock, f.manifest).ok)
+        // Wrong manifest digest.
+        Assertions.require(D064.admitManifest(f.lock, Support.utf8("{}")).reason == "manifest-digest")
         wrongArtifact: F.d064Manifest(f.contentHex, f.document.size(), 1, "application/x", F.d064Revision)
-        A.equal(D064.admitManifest(lockWith(wrongArtifact), wrongArtifact).reason, "manifest-format", "wrong artifact type")
+        // Wrong artifact type.
+        Assertions.require(
+            D064.admitManifest(lockWith(wrongArtifact), wrongArtifact).reason ==
+                "manifest-format"
+        )
         twoLayers: F.d064Manifest(f.contentHex, f.document.size(), 2, F.artifactType, F.d064Revision)
-        A.equal(D064.admitManifest(lockWith(twoLayers), twoLayers).reason, "manifest-layers", "multiple layers")
+        // Multiple layers.
+        Assertions.require(
+            D064.admitManifest(lockWith(twoLayers), twoLayers).reason ==
+                "manifest-layers"
+        )
         wrongSize: F.d064Manifest(f.contentHex, f.document.size() + 1, 1, F.artifactType, F.d064Revision)
         admission: D064.admitManifest(lockWith(wrongSize), wrongSize).admission
-        A.equal(D064.admitDocument(admission, f.document).reason, "document-length", "wrong layer size")
+        // Wrong layer size.
+        Assertions.require(D064.admitDocument(admission, f.document).reason == "document-length")
         wrongRevision: F.d064Manifest(f.contentHex, f.document.size(), 1, F.artifactType, other)
-        A.equal(D064.admitManifest(lockWith(wrongRevision), wrongRevision).reason, "manifest-provenance", "wrong source revision")
-    }],
-    ["document admission", () => {
+        // Wrong source revision.
+        Assertions.require(
+            D064.admitManifest(lockWith(wrongRevision), wrongRevision).reason ==
+                "manifest-provenance"
+        )
+    }),
+    Test("document admission", () => {
         f: F.d064()
         admission: D064.admitManifest(f.lock, f.manifest).admission
-        A.check(D064.admitDocument(admission, f.document).ok, "valid document")
+        // Valid document.
+        Assertions.require(D064.admitDocument(admission, f.document).ok)
         foreign: F.d064Document(other)
-        A.check(!D064.admitDocument(admission, foreign).ok, "wrong content digest / provenance")
-    }],
-    ["redirect and token policy", () => {
-        A.check(D064.allowedRedirect(cdn + "?sig=1"), "CDN")
-        A.check(!D064.allowedRedirect("https://evil.example/x"), "foreign host")
-        A.check(!D064.allowedRedirect(cdn + "#frag"), "fragment")
-        A.check(!D064.allowedRedirect("https://pkg-containers.githubusercontent.com/a b"), "space")
-        A.check(D064.validToken(tokenBody) != null, "token")
-        A.check(D064.validToken(A.utf8("{\"token\":\"short\"}")) == null, "short token")
-        A.check(D064.validToken(A.utf8("{\"token\":\"abcdefghijklmnop<script>\"}")) == null, "invalid token characters")
-    }],
-    ["transport: token never forwarded, one redirect only", () => {
+        // Wrong content digest / provenance.
+        Assertions.require(!D064.admitDocument(admission, foreign).ok)
+    }),
+    Test("redirect and token policy", () => {
+        // CDN.
+        Assertions.require(D064.allowedRedirect(cdn + "?sig=1"))
+        // Foreign host.
+        Assertions.require(!D064.allowedRedirect("https://evil.example/x"))
+        // Fragment.
+        Assertions.require(!D064.allowedRedirect(cdn + "#frag"))
+        // Space.
+        Assertions.require(!D064.allowedRedirect("https://pkg-containers.githubusercontent.com/a b"))
+        // Token.
+        Assertions.require(D064.validToken(tokenBody) != null)
+        // Short token.
+        Assertions.require(D064.validToken(Support.utf8("{\"token\":\"short\"}")) == null)
+        // Invalid token characters.
+        Assertions.require(D064.validToken(Support.utf8("{\"token\":\"abcdefghijklmnop<script>\"}")) == null)
+    }),
+    Test("transport: token never forwarded, one redirect only", () => {
         f: F.d064()
         calls: Map()
         count: 0
@@ -168,18 +208,18 @@ tests: [
             count = count + 1
             calls[count] = Array(url, headers)
             if(url == cdn) {
-                A.got(200, Array(), f.document)
+                Support.got(200, Array(), f.document)
             } else {
                 if(url == D064.tokenUrl) {
-                    A.got(200, Array(), tokenBody)
+                    Support.got(200, Array(), tokenBody)
                 } else {
                     if(Text.contains(url, "/manifests/")) {
-                        A.got(200, Array(), f.manifest)
+                        Support.got(200, Array(), f.manifest)
                     } else {
                         if(Text.contains(url, "/blobs/")) {
-                            A.got(307, Array(Array("Location", A.ascii(cdn))), null)
+                            Support.got(307, Array(Array("Location", Support.ascii(cdn))), null)
                         } else {
-                            A.got(404, Array(), null)
+                            Support.got(404, Array(), null)
                         }
                     }
                 }
@@ -189,41 +229,55 @@ tests: [
         if(!result.ok) {
             Error { message: "publication fetch failed: " + result.reason }.signal()
         }
-        A.equal(result.model.revision, F.d064Revision, "authenticated model")
+        // Authenticated model.
+        Assertions.require(result.model.revision == F.d064Revision)
         last: calls[count]
-        A.equal(last[0], cdn, "CDN requested")
-        A.check(Http.headerValue(last[1], "Authorization") == null, "no bearer to CDN")
+        // CDN requested.
+        Assertions.require(last[0] == cdn)
+        // No bearer to CDN.
+        Assertions.require(Http.headerValue(last[1], "Authorization") == null)
 
         twice: (url, headers, maximum) => {
-            if(url == D064.tokenUrl) { A.got(200, Array(), tokenBody) } else {
-                if(Text.contains(url, "/manifests/")) { A.got(200, Array(), f.manifest) } else {
-                    A.got(307, Array(Array("Location", A.ascii(cdn))), null)
+            if(url == D064.tokenUrl) { Support.got(200, Array(), tokenBody) } else {
+                if(Text.contains(url, "/manifests/")) { Support.got(200, Array(), f.manifest) } else {
+                    Support.got(307, Array(Array("Location", Support.ascii(cdn))), null)
                 }
             }
         }
-        A.equal(D064.fetchPublication(twice, f.lock).reason, "cdn-unavailable", "second redirect refused")
+        // Second redirect refused.
+        Assertions.require(D064.fetchPublication(twice, f.lock).reason == "cdn-unavailable")
 
         foreign: (url, headers, maximum) => {
-            if(url == D064.tokenUrl) { A.got(200, Array(), tokenBody) } else {
-                if(Text.contains(url, "/manifests/")) { A.got(200, Array(), f.manifest) } else {
-                    A.got(307, Array(Array("Location", A.ascii("https://evil.example/blob"))), null)
+            if(url == D064.tokenUrl) { Support.got(200, Array(), tokenBody) } else {
+                if(Text.contains(url, "/manifests/")) { Support.got(200, Array(), f.manifest) } else {
+                    Support.got(307, Array(Array("Location", Support.ascii("https://evil.example/blob"))), null)
                 }
             }
         }
-        A.equal(D064.fetchPublication(foreign, f.lock).reason, "redirect-refused", "unauthorized redirect")
+        // Unauthorized redirect.
+        Assertions.require(D064.fetchPublication(foreign, f.lock).reason == "redirect-refused")
 
-        badToken: (url, headers, maximum) => { A.got(200, Array(), A.utf8("{\"token\":\"x\"}")) }
-        A.equal(D064.fetchPublication(badToken, f.lock).reason, "token-invalid", "invalid token")
-    }],
-    ["model, lagging publication and missing module", () => {
+        badToken: (url, headers, maximum) => { Support.got(200, Array(), Support.utf8("{\"token\":\"x\"}")) }
+        // Invalid token.
+        Assertions.require(D064.fetchPublication(badToken, f.lock).reason == "token-invalid")
+    }),
+    Test("model, lagging publication and missing module", () => {
         f: F.d064()
         model: D064.model(f.lock, Json.parseBytes(f.document, 2097152))
-        A.equal(model.revision, F.d064Revision, "publication revision independent of main")
-        A.check(model.revision != F.revision, "valid publication may lag main")
+        // Publication revision independent of main.
+        Assertions.require(model.revision == F.d064Revision)
+        // Valid publication may lag main.
+        Assertions.require(model.revision != F.revision)
         uri: D064.moduleNamed(model, "std:uri")
-        A.check(uri != null, "present module")
-        A.equal(uri.symbols[0].callable.parameters[0], "reference", "callable facts")
-        A.check(D064.moduleNamed(model, "std:cli/command_line") == null, "missing module in valid publication")
-        A.equal(uri.route, "/reference/standard-library/api/uri/", "historical route shape")
-    }]
+        // Present module.
+        Assertions.require(uri != null)
+        // Callable facts.
+        Assertions.require(uri.symbols[0].callable.parameters[0] == "reference")
+        // Missing module in valid publication.
+        Assertions.require(D064.moduleNamed(model, "std:cli/command_line") == null)
+        // Historical route shape.
+        Assertions.require(uri.route == "/reference/standard-library/api/uri/")
+    })
 ]
+
+tests.freeze()

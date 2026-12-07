@@ -1,0 +1,105 @@
+// Package, lock and repository-layout contract (formerly the Python
+// PackageContract acceptance class). Requires the read-only repository
+// filesystem: `protos test --project . --group repository --fixtures .`
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Arrays: import("std:collections/array")
+SHA256: import("std:crypto/sha256")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+R: import("./RepositorySupport.protos")
+
+resolutionInput: "protos-resolution-input-v1\n" +
+    "language \"0.1\"\n" +
+    "manifest root \"protos-website\" \"1.0.0\" compatibility none\n"
+
+applicationModules: Array(
+    "Main/module.protos",
+    "Handler/module.protos",
+    ...Arrays.map(
+        Array("Config", "Service", "Http", "Upstreams", "Json", "Cache", "Catalog",
+            "Documents", "Releases", "Announcements", "ProjectStatus", "D064", "Routes",
+            "LegacyRoutes", "Assets", "Render", "Markdown", "Highlighting", "Pages", "Sitemap"),
+        (name) => { "Site/" + name + ".protos" }
+    )
+)
+
+obsoletePaths: Array(
+    "astro.config.mjs", "package.json", "package-lock.json", "tsconfig.json",
+    ".node-version", ".npmrc", "server", "src", "protos-vscode-source.lock.json"
+)
+
+tests: [
+    Test("lock digest matches resolution input", (environment) => {
+        fs: environment.filesystem
+        digest: Text.hexadecimal(SHA256.digest(Encoding.UTF8.encode(resolutionInput)))
+        expected: "lock-format 1\n" +
+            "resolver-version 1\n" +
+            "resolution-input protos-resolution-input-v1 sha256:" + digest + "\n" +
+            "\n" +
+            "root workspace \"protos-website\"\n"
+
+        // Exact dependency-free lock.
+        Assertions.require(R.readText(fs, "protos.lock") == expected)
+
+        manifest: R.readText(fs, "package.toml")
+        // Manifest ends with a newline.
+        Assertions.require(Text.endsWith(manifest, "\n"))
+        // Package id.
+        Assertions.require(Text.contains(manifest, "id = \"protos-website\""))
+        // Package version.
+        Assertions.require(Text.contains(manifest, "version = \"1.0.0\""))
+    }),
+    Test("runtime lock", (environment) => {
+        lock: R.readJson(environment.filesystem, "protos-runtime.lock.json")
+        // Runtime lock parsed.
+        Assertions.require(lock != null)
+        // Source revision.
+        Assertions.require(Json.stringField(lock, "sourceRevision") == "6c4f3070b1f5ff17867de276f534bf032d51a221")
+        // Runtime version.
+        Assertions.require(Json.stringField(lock, "runtimeVersion") == "0.4.272-SNAPSHOT")
+        // Platform.
+        Assertions.require(Json.stringField(lock, "platform") == "linux/amd64")
+    }),
+    Test("application modules exist", (environment) => {
+        for(name in applicationModules) {
+            // Application module <name> is a regular file.
+            Assertions.require(R.isFile(environment.filesystem, name))
+        }
+    }),
+    Test("highlighting uses standard library", (environment) => {
+        fs: environment.filesystem
+        text: R.readText(fs, "Site/Highlighting.protos")
+        // Standard Library highlighter.
+        Assertions.require(Text.contains(text, "import(\"std:source/highlight\")"))
+        // Standard Library lexer.
+        Assertions.require(Text.contains(text, "import(\"std:source/lexer\")"))
+
+        sources: R.protosSources(fs, "Site")
+        // Site sources enumerated.
+        Assertions.require(sources.size() > 0)
+        for(source in sources) {
+            // Every glob match is a regular SOURCE file.
+            Assertions.require(R.isFileAt(fs, source))
+            content: R.readTextAt(fs, source)
+            // No external source dependency.
+            Assertions.require(!Text.contains(content, "dep:source/"))
+            // No Standard Library parser import.
+            Assertions.require(!Text.contains(content, "import(\"std:source/parser\")"))
+        }
+    }),
+    Test("dockerignore admits prepared data", (environment) => {
+        ignore: R.lines(R.readText(environment.filesystem, ".dockerignore"))
+        // Prepared data admitted to the build context.
+        Assertions.require(Arrays.contains(ignore, "!.prepared/data"))
+    }),
+    Test("obsolete paths removed", (environment) => {
+        for(name in obsoletePaths) {
+            // Obsolete Node, Astro or previous server path <name> absent.
+            Assertions.require(!R.exists(environment.filesystem, name))
+        }
+    })
+]
+
+tests.freeze()

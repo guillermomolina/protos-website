@@ -1,7 +1,9 @@
 // Snapshot, recursive tree and document admission tests
 
 Arrays: import("std:collections/array")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 F: import("./Fixtures.protos")
 Acc: import("../../Site/ArrayAccumulator.protos")
 Text: import("../../Site/Text.protos")
@@ -18,7 +20,7 @@ item: (path, type, mode, sha, size) => {
 }
 
 tree: (sha, truncated, items) => {
-    A.utf8("{\"sha\":\"" + sha + "\",\"truncated\":" + (if(truncated) { "true" } else { "false" }) + ",\"tree\":[" + Text.join(items, ",") + "]}")
+    Support.utf8("{\"sha\":\"" + sha + "\",\"truncated\":" + (if(truncated) { "true" } else { "false" }) + ",\"tree\":[" + Text.join(items, ",") + "]}")
 }
 
 many: (count, prefix) => {
@@ -32,64 +34,68 @@ many: (count, prefix) => {
 }
 
 tests: [
-    ["parallel catalog admission preserves identity and content", () => {
+    Test("parallel catalog admission preserves identity and content", () => {
         actualSnapshot: Catalog.normalizeCommitAsync(
             F.commit, Config.catalog.maxCommitResponseBytes
         ).value()
 
-        A.equal(actualSnapshot.revision, F.revision, "revision")
-        A.equal(actualSnapshot.treeSha, F.treeSha, "tree identity")
+        // Revision.
+        Assertions.require(actualSnapshot.revision == F.revision)
+        // Tree identity.
+        Assertions.require(actualSnapshot.treeSha == F.treeSha)
 
         actual: Catalog.admitTreeAsync(actualSnapshot, F.tree).value()
         expected: Catalog.admitTree(snapshot, F.tree)
 
-        A.check(actual.ok, "parallel tree admitted")
-        A.equal(
+        // Parallel tree admitted.
+        Assertions.require(actual.ok)
+        // Complete catalog representation.
+        Assertions.require(
             Text.decodeExact(Catalog.catalogEnvelope(
                 "fresh", actualSnapshot, actual.catalog
-            )),
-            Text.decodeExact(Catalog.catalogEnvelope(
-                "fresh", snapshot, expected.catalog
-            )),
-            "complete catalog representation"
+            )) ==
+                Text.decodeExact(Catalog.catalogEnvelope(
+                    "fresh", snapshot, expected.catalog
+                ))
         )
 
-        A.equal(
-            actual.catalog.entries[0].relative,
-            expected.catalog.entries[0].relative,
-            "internal relative path preserved"
+        // Internal relative path preserved.
+        Assertions.require(
+            actual.catalog.entries[0].relative ==
+                expected.catalog.entries[0].relative
         )
 
-        A.check(
-            Catalog.normalizeCommitAsync(A.utf8("{}"), 1024).value() == null,
-            "invalid commit refused"
-        )
+        // Invalid commit refused.
+        Assertions.require(Catalog.normalizeCommitAsync(Support.utf8("{}"), 1024).value() == null)
 
         items: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1))
 
-        A.equal(
+        // Truncation refused.
+        Assertions.require(
             Catalog.admitTreeAsync(
                 actualSnapshot, tree(F.treeSha, true, items)
-            ).value().reason,
-            "tree-truncated", "truncation refused"
+            ).value().reason ==
+                "tree-truncated"
         )
 
-        A.equal(
+        // Wrong tree refused.
+        Assertions.require(
             Catalog.admitTreeAsync(
-                actualSnapshot, tree(A.repeat("9", 40), false, items)
-            ).value().reason,
-            "tree-identity", "wrong tree refused"
+                actualSnapshot, tree(Support.repeat("9", 40), false, items)
+            ).value().reason ==
+                "tree-identity"
         )
 
         duplicate: Array(items[0], items[0])
-        A.equal(
+        // Duplicate refused.
+        Assertions.require(
             Catalog.admitTreeAsync(
                 actualSnapshot, tree(F.treeSha, false, duplicate)
-            ).value().reason,
-            "tree-duplicate", "duplicate refused"
+            ).value().reason ==
+                "tree-duplicate"
         )
-    }],
-    ["catalog loader retains cached tree identity", () => {
+    }),
+    Test("catalog loader retains cached tree identity", () => {
         calls: 0
 
         capabilities: {
@@ -106,81 +112,144 @@ tests: [
             get: (url, headers, maximum) => {
                 calls = calls + 1
                 if(url == Catalog.commitEndpoint) {
-                    ^A.got(200, Array(), F.commit)
+                    ^Support.got(200, Array(), F.commit)
                 }
-                A.equal(url, Catalog.treeEndpoint(F.treeSha), "exact tree")
-                A.got(200, Array(), F.tree)
+                // Exact tree.
+                Assertions.require(url == Catalog.treeEndpoint(F.treeSha))
+                Support.got(200, Array(), F.tree)
             }
         }
 
         generation: service.metadata.nextGeneration("catalog")
         first: service.runRefresh("catalog", generation)
 
-        A.check(first.ok, "actual catalog loader completed")
-        A.equal(first.identity, F.revision, "cache identity")
-        A.equal(first.cost, F.tree.size(), "cache accounting")
-        A.equal(calls, 2, "commit and tree requests")
+        // Actual catalog loader completed.
+        Assertions.require(first.ok)
+        // Cache identity.
+        Assertions.require(first.identity == F.revision)
+        // Cache accounting.
+        Assertions.require(first.cost == F.tree.size())
+        // Commit and tree requests.
+        Assertions.require(calls == 2)
 
         second: service.loadCatalog()
 
-        A.check(second.ok, "unchanged tree reused")
-        A.equal(second.cost, first.cost, "cached cost")
-        A.equal(calls, 3, "only commit requested again")
-        A.equal(second.payload.catalog.revision, F.revision, "revision retained")
-        A.equal(second.payload.catalog.entries.size(), 2, "entries retained")
-    }],
-    ["commit fixture normalization", () => {
-        A.check(snapshot != null, "snapshot")
-        A.equal(snapshot.treeSha, F.treeSha, "tree identity")
-        A.check(Catalog.normalizeCommit(Json.parseBytes(A.utf8("{\"sha\":\"x\"}"), 1024)) == null, "invalid commit")
-    }],
-    ["tree fixture admission", () => {
+        // Unchanged tree reused.
+        Assertions.require(second.ok)
+        // Cached cost.
+        Assertions.require(second.cost == first.cost)
+        // Only commit requested again.
+        Assertions.require(calls == 3)
+        // Revision retained.
+        Assertions.require(second.payload.catalog.revision == F.revision)
+        // Entries retained.
+        Assertions.require(second.payload.catalog.entries.size() == 2)
+    }),
+    Test("commit fixture normalization", () => {
+        // Snapshot.
+        Assertions.require(snapshot != null)
+        // Tree identity.
+        Assertions.require(snapshot.treeSha == F.treeSha)
+        // Invalid commit.
+        Assertions.require(Catalog.normalizeCommit(Json.parseBytes(Support.utf8("{\"sha\":\"x\"}"), 1024)) == null)
+    }),
+    Test("tree fixture admission", () => {
         result: Catalog.admitTree(snapshot, F.tree)
-        A.check(result.ok, "admitted")
-        A.equal(result.catalog.entries.size(), 2, "symlink and tree entries excluded")
-        A.equal(result.catalog.entries[0].path, "protos/examples/hello-world.protos", "sorted by path")
-        A.check(Catalog.entryFor(result.catalog, "spec/protos_language_spec.md") == null, "exact case")
-    }],
-    ["truncated and wrong identity", () => {
+        // Admitted.
+        Assertions.require(result.ok)
+        // Symlink and tree entries excluded.
+        Assertions.require(result.catalog.entries.size() == 2)
+        // Sorted by path.
+        Assertions.require(result.catalog.entries[0].path == "protos/examples/hello-world.protos")
+        // Exact case.
+        Assertions.require(Catalog.entryFor(result.catalog, "spec/protos_language_spec.md") == null)
+    }),
+    Test("truncated and wrong identity", () => {
         items: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1))
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, true, items)).reason, "tree-truncated", "truncated")
-        A.equal(Catalog.admitTree(snapshot, tree(A.repeat("9", 40), false, items)).reason, "tree-identity", "wrong tree")
-    }],
-    ["entry and document bounds", () => {
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxTreeEntries + 1, "x/"))).reason, "tree-entries", "16385 entries")
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxDocuments + 1, "spec/D"))).reason, "catalog-over-limit", "1025 documents")
-    }],
-    ["duplicates, modes, identities and unsafe paths", () => {
+        // Truncated.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, true, items)).reason ==
+                "tree-truncated"
+        )
+        // Wrong tree.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(Support.repeat("9", 40), false, items)).reason ==
+                "tree-identity"
+        )
+    }),
+    Test("entry and document bounds", () => {
+        // 16385 entries.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxTreeEntries + 1, "x/"))).reason ==
+                "tree-entries"
+        )
+        // 1025 documents.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, false, many(Config.catalog.maxDocuments + 1, "spec/D"))).reason ==
+                "catalog-over-limit"
+        )
+    }),
+    Test("duplicates, modes, identities and unsafe paths", () => {
         duplicate: Array(item("spec/A.md", "blob", "100644", F.blobSha, 1), item("spec/A.md", "blob", "100644", F.blobSha, 1))
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, duplicate)).reason, "tree-duplicate", "duplicate")
+        // Duplicate.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, false, duplicate)).reason ==
+                "tree-duplicate"
+        )
         badSha: Array(item("spec/A.md", "blob", "100644", "XYZ", 10))
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, badSha)).reason, "tree-blob-identity", "bad sha")
+        // Bad sha.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, false, badSha)).reason ==
+                "tree-blob-identity"
+        )
         submodule: Array(item("spec/S.md", "commit", "160000", F.blobSha, 1), item("spec/A.md", "blob", "100644", F.blobSha, 1))
-        A.equal(Catalog.admitTree(snapshot, tree(F.treeSha, false, submodule)).catalog.entries.size(), 1, "submodule not a source")
-        A.check(Catalog.classify("spec/../secret.md") == null, "traversal")
-        A.check(Catalog.classify("spec/.hidden.md") == null, "hidden")
-        A.check(Catalog.classify("spec/a.txt") == null, "extension")
-        A.check(Catalog.classify("docs/guide/x.protos") == null, "guide admits .md only")
-    }],
-    ["oversized source excluded, navigation policy separate", () => {
+        // Submodule not a source.
+        Assertions.require(
+            Catalog.admitTree(snapshot, tree(F.treeSha, false, submodule)).catalog.entries.size() ==
+                1
+        )
+        // Traversal.
+        Assertions.require(Catalog.classify("spec/../secret.md") == null)
+        // Hidden.
+        Assertions.require(Catalog.classify("spec/.hidden.md") == null)
+        // Extension.
+        Assertions.require(Catalog.classify("spec/a.txt") == null)
+        // Guide admits .md only.
+        Assertions.require(Catalog.classify("docs/guide/x.protos") == null)
+    }),
+    Test("oversized source excluded, navigation policy separate", () => {
         items: Array(item("spec/BIG.md", "blob", "100644", F.blobSha, Config.documents.maxSourceBytes + 1),
             item("spec/AGENTS.md", "blob", "100644", F.blobSha, 1), item("spec/PROTOS_SPEC_CHANGELOG.md", "blob", "100644", F.blobSha, 1))
         result: Catalog.admitTree(snapshot, tree(F.treeSha, false, items))
-        A.check(Catalog.entryFor(result.catalog, "spec/BIG.md") == null, "over 524288 bytes")
-        A.equal(result.catalog.entries.size(), 2, "contributor files admitted as sources")
-        result.catalog.entries.each((entry) => { A.check(!Catalog.isPublicNavigation(entry), "excluded from navigation") })
-    }],
-    ["raw source normalization", () => {
+        // Over 524288 bytes.
+        Assertions.require(Catalog.entryFor(result.catalog, "spec/BIG.md") == null)
+        // Contributor files admitted as sources.
+        Assertions.require(result.catalog.entries.size() == 2)
+        result.catalog.entries.each((entry) => { Assertions.require(!Catalog.isPublicNavigation(entry)) }) // Excluded from navigation.
+    }),
+    Test("raw source normalization", () => {
         catalog: Catalog.admitTree(snapshot, F.tree).catalog
         descriptor: Documents.select(catalog, "spec/PROTOS_LANGUAGE_SPEC.md")
-        A.equal(descriptor.rawUrl, "https://raw.githubusercontent.com/guillermomolina/protos/" + F.revision + "/spec/PROTOS_LANGUAGE_SPEC.md", "raw URL from revision and path")
-        A.check(Documents.normalize(descriptor, 200, A.utf8(F.source)).ok, "exact length")
-        A.check(!Documents.normalize(descriptor, 200, A.utf8("short")).ok, "wrong length")
-        A.check(!Documents.normalize(descriptor, 404, A.utf8(F.source)).ok, "status")
-        A.equal(Documents.select(catalog, "spec/OTHER.md").error, 404, "not in catalog")
-        A.equal(Documents.selectRelative(catalog, "guide", "PROTOS_LANGUAGE_SPEC.md").error, 404, "wrong family/path")
-    }],
-    ["source fidelity and representative large source", () => {
+        // Raw URL from revision and path.
+        Assertions.require(
+            descriptor.rawUrl ==
+                ("https://raw.githubusercontent.com/guillermomolina/protos/" + F.revision + "/spec/PROTOS_LANGUAGE_SPEC.md")
+        )
+        // Exact length.
+        Assertions.require(Documents.normalize(descriptor, 200, Support.utf8(F.source)).ok)
+        // Wrong length.
+        Assertions.require(!Documents.normalize(descriptor, 200, Support.utf8("short")).ok)
+        // Status.
+        Assertions.require(!Documents.normalize(descriptor, 404, Support.utf8(F.source)).ok)
+        // Not in catalog.
+        Assertions.require(Documents.select(catalog, "spec/OTHER.md").error == 404)
+        // Wrong family/path.
+        Assertions.require(
+            Documents.selectRelative(catalog, "guide", "PROTOS_LANGUAGE_SPEC.md").error ==
+                404
+        )
+    }),
+    Test("source fidelity and representative large source", () => {
         entry: (path, size) => {
             {
                 family: "spec"
@@ -196,11 +265,18 @@ tests: [
             treeSha: F.treeSha
             entries: Array(entry("spec/B.md", 7), entry("spec/E.md", 4), entry("spec/N.md", 3), entry("spec/L.md", 259502))
         }
-        withBom: Documents.normalize(Documents.select(catalog, "spec/B.md"), 200, A.bytes(Array(239, 187, 191, 97, 13, 10, 98)))
-        A.check(withBom.ok, "BOM, CRLF admitted")
-        A.equal(withBom.document.content.size(), 5, "initial U+FEFF kept as content")
-        A.check(Documents.normalize(Documents.select(catalog, "spec/E.md"), 200, A.bytes(Array(240, 159, 152, 128))).ok, "supplementary")
-        A.check(!Documents.normalize(Documents.select(catalog, "spec/N.md"), 200, A.bytes(Array(97, 255, 98))).ok, "invalid UTF-8")
-        A.check(Documents.normalize(Documents.select(catalog, "spec/L.md"), 200, A.utf8(A.repeat("x", 259502))).ok, "259502-byte source")
-    }]
+        withBom: Documents.normalize(Documents.select(catalog, "spec/B.md"), 200, Support.bytes(Array(239, 187, 191, 97, 13, 10, 98)))
+        // BOM, CRLF admitted.
+        Assertions.require(withBom.ok)
+        // Initial U+FEFF kept as content.
+        Assertions.require(withBom.document.content.size() == 5)
+        // Supplementary.
+        Assertions.require(Documents.normalize(Documents.select(catalog, "spec/E.md"), 200, Support.bytes(Array(240, 159, 152, 128))).ok)
+        // Invalid UTF-8.
+        Assertions.require(!Documents.normalize(Documents.select(catalog, "spec/N.md"), 200, Support.bytes(Array(97, 255, 98))).ok)
+        // 259502-byte source.
+        Assertions.require(Documents.normalize(Documents.select(catalog, "spec/L.md"), 200, Support.utf8(Support.repeat("x", 259502))).ok)
+    })
 ]
+
+tests.freeze()

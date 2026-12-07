@@ -1,0 +1,295 @@
+// Static Protos SOURCE and test-architecture contracts (formerly the Python
+// ProtosSourceContracts acceptance class). Requires the read-only repository
+// filesystem: `protos test --project . --group repository --fixtures .`
+//
+// Forbidden tokens are assembled from fragments so that this declaration
+// never contains the exact spelling it searches for; no directory is
+// excluded to avoid self-matching.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Arrays: import("std:collections/array")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+TOML: import("std:toml/toml")
+R: import("./RepositorySupport.protos")
+
+// Application and test SOURCE directories inspected by these contracts.
+sourceDirectories: Array(
+    "Main", "Handler", "Site", "TransportTests",
+    "tests/native", "tests/repository", "tests/performance"
+)
+
+// Entry modules run as the initial module (ambient output is permitted).
+entryDirectories: Array("Main", "TransportTests")
+
+forbiddenTokens: Array(
+    "Bytes." + "fromArray",
+    "SHA256." + "hex",
+    "epoch" + "Seconds",
+    "filesystem." + "path(",
+    "IpAddress." + "parse",
+    "node." + "coefficient",
+    "." + "expired",
+    ".remove" + "Key(",
+    ".sorted" + "By(",
+    ".remove" + "Last(",
+    ".to" + "String()",
+    ".to" + "LowerCase()",
+    "error." + "message"
+)
+
+importOpen: "im" + "port(\""
+printCall: "pr" + "int("
+printExample: "pr" + "int(\\\"Hello"
+
+functionalSources: Array(
+    "tests/native/UtilitiesTest.protos",
+    "tests/native/HttpTest.protos",
+    "tests/native/CatalogTest.protos",
+    "tests/native/CacheTest.protos",
+    "tests/native/OutboundTest.protos",
+    "tests/native/D064Test.protos",
+    "tests/native/MarkdownTest.protos",
+    "tests/native/HighlightingTest.protos",
+    "tests/native/LiveDataTest.protos",
+    "tests/native/RoutesTest.protos"
+)
+
+repositorySources: Array(
+    "tests/repository/PackageContractTest.protos",
+    "tests/repository/SourceContractTest.protos",
+    "tests/repository/HistoricalRoutesTest.protos",
+    "tests/repository/BrowserSafetyTest.protos"
+)
+
+performanceSources: Array(
+    "tests/performance/JsonPerformance.protos",
+    "tests/performance/CatalogPerformance.protos",
+    "tests/performance/MarkdownPerformance.protos",
+    "tests/performance/HighlightingPerformance.protos",
+    "tests/performance/RenderingPerformance.protos",
+    "tests/performance/CachePerformance.protos"
+)
+
+supportSources: Array(
+    "tests/native/Support.protos",
+    "tests/native/Fixtures.protos",
+    "tests/repository/RepositorySupport.protos",
+    "tests/performance/Fixtures.protos",
+    "tests/performance/Measurement.protos"
+)
+
+removedPaths: Array(
+    "WebsiteTests",
+    "WebsiteTests/module.protos",
+    "tests/native/RunAll.protos",
+    "tests/native/Assert.protos",
+    "tests/acceptance/test_repository.py"
+)
+
+// Every `.protos` SOURCE path in the inspected directories, read through the
+// Case filesystem. Glob matches any entry kind; every match must be a regular
+// file (an unexpected non-regular `.protos` entry fails the Case).
+eachSource: (filesystem, directories, body) => {
+    for(directory in directories) {
+        sources: R.protosSources(filesystem, directory)
+        // Directory <directory> contains SOURCE files.
+        Assertions.require(sources.size() > 0)
+        for(source in sources) {
+            Assertions.require(R.isFileAt(filesystem, source))
+            body(source, R.readTextAt(filesystem, source))
+        }
+    }
+    null
+}
+
+// Targets of the literal `import("...")` expressions in a SOURCE text.
+importTargets: (text) => {
+    targets: Array()
+    at: Text.indexOf(text, importOpen, 0)
+    while(at >= 0) {
+        start: at + importOpen.size()
+        end: Text.indexOf(text, "\"", start)
+        if(end < 0) { ^targets }
+        targets = Arrays.append(targets, Text.slice(text, start, end))
+        at = Text.indexOf(text, importOpen, end)
+    }
+    targets
+}
+
+isWordOrDot: (scalar) => {
+    octet: Text.leadOctet(scalar)
+    scalar == "." || scalar == "_" ||
+        (octet >= 48 && octet <= 57) ||
+        (octet >= 65 && octet <= 90) ||
+        (octet >= 97 && octet <= 122) ||
+        octet >= 128
+}
+
+// Ambient print call: `print(` not preceded by `.` or a word scalar, outside
+// `//` line comments.
+usesAmbientPrint: (text) => {
+    for(line in R.lines(text)) {
+        commentAt: Text.indexOf(line, "//", 0)
+        code: if(commentAt >= 0) { Text.slice(line, 0, commentAt) } else { line }
+        code = Text.replaceAll(code, printExample, "")
+        at: Text.indexOf(code, printCall, 0)
+        while(at >= 0) {
+            if(at == 0 || !isWordOrDot(code[at - 1])) { ^true }
+            at = Text.indexOf(code, printCall, at + 1)
+        }
+    }
+    false
+}
+
+tests: [
+    Test("relative source imports have extension", (environment) => {
+        eachSource(environment.filesystem, sourceDirectories, (source, text) => {
+            for(target in importTargets(text)) {
+                if(Text.startsWith(target, "./") || Text.startsWith(target, "../")) {
+                    // Relative SOURCE import <target> names a .protos file.
+                    Assertions.require(Text.endsWith(target, ".protos"))
+                    // Relative SOURCE import <target> is not a module initializer.
+                    Assertions.require(!Text.endsWith(target, "module.protos"))
+                }
+            }
+        })
+    }),
+    Test("unsupported assumptions removed", (environment) => {
+        eachSource(environment.filesystem, sourceDirectories, (source, text) => {
+            for(token in forbiddenTokens) {
+                // SOURCE does not use unsupported API <token>.
+                Assertions.require(!Text.contains(text, token))
+            }
+        })
+    }),
+    Test("imported sources do not use ambient print", (environment) => {
+        imported: Arrays.filter(sourceDirectories, (directory) => {
+            !Arrays.contains(entryDirectories, directory)
+        })
+        eachSource(environment.filesystem, imported, (source, text) => {
+            // Imported SOURCE has no ambient print.
+            Assertions.require(!usesAmbientPrint(text))
+        })
+    }),
+    Test("zero argument bootstrap", (environment) => {
+        main: R.readText(environment.filesystem, "Main/module.protos")
+        // Zero-argument RootActor bootstrap.
+        Assertions.require(Text.contains(main, "this.service: () => {"))
+    }),
+    Test("project test registration", (environment) => {
+        fs: environment.filesystem
+        // Root test manifest.
+        Assertions.require(R.isFile(fs, "tests.toml"))
+        root: TOML.parseDialect(R.readText(fs, "tests.toml"), "1.0")
+        // Root table with exactly the expected fields.
+        Assertions.require(root.kind == "table")
+        entries: root.value
+        Assertions.require(entries.size() == 2)
+        Assertions.require(entries.containsKey("test-manifest-version"))
+        Assertions.require(entries.containsKey("groups"))
+
+        // Manifest version 1.
+        version: entries["test-manifest-version"]
+        Assertions.require(version.kind == "integer")
+        Assertions.require(version.value == 1)
+
+        groups: entries["groups"]
+        Assertions.require(groups.kind == "table")
+        groupEntries: groups.value
+        expectedGroups: Array(
+            Array("default", functionalSources),
+            Array("repository", repositorySources),
+            Array("performance", performanceSources)
+        )
+        // Exactly the three expected groups.
+        Assertions.require(groupEntries.size() == expectedGroups.size())
+
+        registered: Map()
+        for(group in expectedGroups) {
+            // Group <group[0]> is present and is an Array.
+            Assertions.require(groupEntries.containsKey(group[0]))
+            node: groupEntries[group[0]]
+            Assertions.require(node.kind == "array")
+            sources: node.value
+            // Exact inventory, in declaration order.
+            Assertions.require(sources.size() == group[1].size())
+            index: 0
+            while(index < sources.size()) {
+                item: sources[index]
+                Assertions.require(item.kind == "string")
+                Assertions.require(item.value == group[1][index])
+                // <item.value> is a regular file registered exactly once overall.
+                Assertions.require(R.isFile(fs, item.value))
+                Assertions.require(!registered.containsKey(item.value))
+                registered[item.value] = group[0]
+                index = index + 1
+            }
+        }
+
+        // Exactly the twenty registered sources.
+        Assertions.require(registered.size() == 20)
+
+        for(source in supportSources) {
+            // Support <source> exists and is not registered.
+            Assertions.require(R.isFile(fs, source))
+            Assertions.require(!registered.containsKey(source))
+        }
+
+        // Transport tests are not registered.
+        registered.each((source, group) => {
+            Assertions.require(!Text.startsWith(source, "TransportTests/"))
+        })
+    }),
+    Test("private runner and assertions removed", (environment) => {
+        fs: environment.filesystem
+        for(name in removedPaths) {
+            // Removed path <name> is absent.
+            Assertions.require(!R.exists(fs, name))
+        }
+
+        manifestText: R.readText(fs, "package.toml")
+        // The private runner is no longer exported.
+        Assertions.require(!Text.contains(manifestText, "WebsiteTests"))
+        // Application exports retained.
+        Assertions.require(Text.contains(manifestText, "Main = \"Main\""))
+        Assertions.require(Text.contains(manifestText, "Handler = \"Handler\""))
+        Assertions.require(Text.contains(manifestText, "TransportTests = \"TransportTests\""))
+
+        makefile: R.readText(fs, "Makefile")
+        // Functional targets use the standard Test Tool.
+        Assertions.require(Text.contains(makefile, "$(PROTOS) test --project ."))
+        // No compatibility route runs the removed package entry.
+        Assertions.require(!Text.contains(makefile, "run WebsiteTests"))
+        // No route runs the removed private runner.
+        Assertions.require(!Text.contains(makefile, "RunAll.protos"))
+        // No Python acceptance execution.
+        Assertions.require(!Text.contains(makefile, "unittest discover"))
+
+        dockerfile: R.readText(fs, "Dockerfile")
+        // The production image no longer copies the removed entry.
+        Assertions.require(!Text.contains(dockerfile, "WebsiteTests"))
+        // The production image copies no functional test sources.
+        Assertions.require(!Text.contains(dockerfile, "tests/native"))
+    }),
+    Test("no external source dependency", (environment) => {
+        fs: environment.filesystem
+        manifestText: R.readText(fs, "package.toml")
+        // No dependency tables.
+        Assertions.require(!Text.contains(manifestText, "[dependencies"))
+        // No workspace table.
+        Assertions.require(!Text.contains(manifestText, "[workspace]"))
+        runtime: R.readJson(fs, "protos-runtime.lock.json")
+        // Runtime lock parsed.
+        Assertions.require(runtime != null)
+        // Runtime lock names no source dependency.
+        Assertions.require(!Json.hasField(runtime, "dependency"))
+        // Old source preparation mechanism removed.
+        Assertions.require(!R.exists(fs, "scripts/prepare-workspace.py"))
+        // No dependency on a Protos checkout.
+        Assertions.require(!Text.contains(R.readText(fs, "Makefile"), "PROTOS_" + "CHECKOUT"))
+    })
+]
+
+tests.freeze()

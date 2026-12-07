@@ -1,0 +1,211 @@
+// Catalog admission, representation and lookup through the website
+// production functions (Site/Catalog.protos).
+//
+// Catalog.admitTree parses the tree JSON and admits it in one production
+// call, so its phase is reported as `catalog_parse_and_admit`; no
+// admission-only time is derived.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Arrays: import("std:collections/array")
+Text: import("../../Site/Text.protos")
+Json: import("../../Site/Json.protos")
+Catalog: import("../../Site/Catalog.protos")
+Config: import("../../Site/Config.protos")
+Fixtures: import("./Fixtures.protos")
+M: import("./Measurement.protos")
+
+expectedPaths: (fixture) => {
+    Arrays.sort(
+        Arrays.map(fixture.documents, (document) => { document.path }),
+        (left, right) => { Text.compare(left, right) < 0 }
+    )
+}
+
+// Exact identity, count, order, family/relative paths and exclusions.
+requireCatalog: (fixture, result) => {
+    // Admitted.
+    Assertions.require(result.ok)
+    catalog: result.catalog
+    // Exact revision and tree identities.
+    Assertions.require(catalog.revision == fixture.revision)
+    Assertions.require(catalog.treeSha == fixture.treeSha)
+    // Exact admitted document count.
+    Assertions.require(catalog.entries.size() == fixture.documents.size())
+
+    sorted: expectedPaths(fixture)
+    index: 0
+    while(index < catalog.entries.size()) {
+        // Sorted catalog entries.
+        Assertions.require(catalog.entries[index].path == sorted[index])
+        if(index > 0) {
+            Assertions.require(Text.compare(catalog.entries[index - 1].path, catalog.entries[index].path) < 0)
+        }
+        index = index + 1
+    }
+
+    // Temporary correctness oracle (outside every measured interval): one
+    // Map from admitted path to entry instead of linear scans per check.
+    admitted: Map()
+    for(entry in catalog.entries) {
+        // No admitted path is duplicated.
+        Assertions.require(!admitted.containsKey(entry.path))
+        admitted[entry.path] = entry
+    }
+    Assertions.require(admitted.size() == fixture.documents.size())
+
+    for(document in fixture.documents) {
+        // Document <document.path> admitted with exact facts.
+        Assertions.require(admitted.containsKey(document.path))
+        entry: admitted[document.path]
+        Assertions.require(entry.family == document.family)
+        Assertions.require(entry.relative == document.relative)
+        Assertions.require(entry.blobSha == document.sha)
+        Assertions.require(entry.size == document.size)
+    }
+
+    for(other in fixture.others) {
+        // Non-document entry <other.path> excluded.
+        Assertions.require(!admitted.containsKey(other.path))
+    }
+
+    // Production lookup for representative first, middle and last entries.
+    for(path in Array(sorted[0], sorted[sorted.size().div(2)], sorted[sorted.size() - 1])) {
+        found: Catalog.entryFor(catalog, path)
+        Assertions.require(found != null)
+        Assertions.require(found === admitted[path])
+    }
+    catalog
+}
+
+snapshotFor: (fixture) => {
+    Catalog.normalizeCommit(Json.parseBytes(fixture.commit, Config.catalog.maxCommitResponseBytes))
+}
+
+admissionCase: (environment, name) => {
+    fixture: Fixtures.tree(name)
+    commitNode: Json.parseBytes(fixture.commit, Config.catalog.maxCommitResponseBytes)
+
+    commit: M.time(environment, () => { Catalog.normalizeCommit(commitNode) })
+    snapshot: commit.result
+    Assertions.require(snapshot != null)
+    admission: M.time(environment, () => { Catalog.admitTree(snapshot, fixture.bytes) })
+    result: admission.result
+
+    M.report(environment, "commit_normalize", commit.elapsed)
+    M.report(environment, "catalog_parse_and_admit", admission.elapsed)
+    M.dimension(environment, "input_bytes", fixture.bytes.size())
+    M.dimension(environment, "tree_items", fixture.items.size())
+
+    Assertions.require(snapshot.revision == fixture.revision)
+    catalog: requireCatalog(fixture, result)
+    M.dimension(environment, "admitted_documents", catalog.entries.size())
+    catalog
+}
+
+tests: [
+    Test("catalog: small admission", (environment) => {
+        catalog: admissionCase(environment, "small")
+        Assertions.require(catalog.entries.size() == 36)
+    }),
+    Test("catalog: large admission", (environment) => {
+        catalog: admissionCase(environment, "large")
+        // The diagnosed workload size.
+        Assertions.require(catalog.entries.size() == 598)
+    }),
+    Test("catalog: asynchronous large admission", (environment) => {
+        fixture: Fixtures.tree("large")
+
+        commit: M.time(environment, () => {
+            Catalog.normalizeCommitAsync(fixture.commit, Config.catalog.maxCommitResponseBytes).value()
+        })
+        snapshot: commit.result
+        Assertions.require(snapshot != null)
+        admission: M.time(environment, () => {
+            Catalog.admitTreeAsync(snapshot, fixture.bytes).value()
+        })
+        result: admission.result
+
+        M.report(environment, "commit_normalize_async", commit.elapsed)
+        M.report(environment, "catalog_parse_and_admit_async", admission.elapsed)
+        M.dimension(environment, "input_bytes", fixture.bytes.size())
+
+        catalog: requireCatalog(fixture, result)
+        M.dimension(environment, "admitted_documents", catalog.entries.size())
+
+        // Semantic parity with the synchronous production path (computed
+        // outside the measured intervals).
+        expectedSnapshot: snapshotFor(fixture)
+        expected: Catalog.admitTree(expectedSnapshot, fixture.bytes)
+        Assertions.require(expected.ok)
+        Assertions.require(
+            Text.decodeExact(Catalog.catalogEnvelope("fresh", snapshot, catalog)) ==
+                Text.decodeExact(Catalog.catalogEnvelope("fresh", expectedSnapshot, expected.catalog))
+        )
+    }),
+    Test("catalog: representation generation", (environment) => {
+        fixture: Fixtures.tree("large")
+        snapshot: snapshotFor(fixture)
+        Assertions.require(snapshot != null)
+        admitted: Catalog.admitTree(snapshot, fixture.bytes)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        bytes: M.measure(environment, "catalog_envelope", () => {
+            Catalog.catalogEnvelope("fresh", snapshot, catalog)
+        })
+
+        M.dimension(environment, "catalog_entries", catalog.entries.size())
+        M.dimension(environment, "representation_bytes", bytes.size())
+
+        // Stable representation bytes for the same workload.
+        again: Catalog.catalogEnvelope("fresh", snapshot, catalog)
+        Assertions.require(Text.sha256Hex(bytes) == Text.sha256Hex(again))
+
+        node: Json.parseBytes(bytes, 16777216)
+        Assertions.require(node != null)
+        Assertions.require(Json.stringField(node, "kind") == "documentation-catalog")
+        represented: Json.field(node, "catalog")
+        Assertions.require(Json.stringField(represented, "revision") == fixture.revision)
+        Assertions.require(Json.stringField(represented, "treeSha") == fixture.treeSha)
+        Assertions.require(Json.itemsField(represented, "entries").size() == 598)
+    }),
+    Test("catalog: representative lookups", (environment) => {
+        fixture: Fixtures.tree("large")
+        snapshot: snapshotFor(fixture)
+        Assertions.require(snapshot != null)
+        admitted: Catalog.admitTree(snapshot, fixture.bytes)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+        sorted: expectedPaths(fixture)
+        paths: Array(sorted[0], sorted[sorted.size().div(2)], sorted[sorted.size() - 1])
+
+        representative: M.time(environment, () => {
+            Arrays.map(paths, (path) => { Catalog.entryFor(catalog, path) })
+        })
+        all: M.time(environment, () => {
+            Arrays.map(sorted, (path) => { Catalog.entryFor(catalog, path) })
+        })
+        found: representative.result
+        every: all.result
+
+        M.report(environment, "catalog_lookup_representative", representative.elapsed)
+        M.report(environment, "catalog_lookup_all", all.elapsed)
+        M.dimension(environment, "catalog_entries", catalog.entries.size())
+        M.dimension(environment, "lookups", paths.size() + sorted.size())
+
+        index: 0
+        while(index < paths.size()) {
+            // First, middle and last lookups.
+            Assertions.require(found[index] != null)
+            Assertions.require(found[index].path == paths[index])
+            index = index + 1
+        }
+        // Every admitted document is found exactly.
+        Assertions.require(Arrays.filter(every, (entry) => { entry == null }).size() == 0)
+        // Exact case is required.
+        Assertions.require(Catalog.entryFor(catalog, Text.lowerAscii(paths[0]) + "X") == null)
+    })
+]
+
+tests.freeze()

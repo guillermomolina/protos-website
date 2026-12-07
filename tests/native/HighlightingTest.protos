@@ -1,7 +1,9 @@
 // Native highlighting contract tests (std:source/highlight)
 
 Arrays: import("std:collections/array")
-A: import("./Assert.protos")
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Support: import("./Support.protos")
 Text: import("../../Site/Text.protos")
 Highlighting: import("../../Site/Highlighting.protos")
 Config: import("../../Site/Config.protos")
@@ -11,46 +13,66 @@ joined: (runs) => { Text.join(Arrays.map(runs, (run) => { run.text }), "") }
 hasRole: (runs, role) => { Arrays.filter(runs, (run) => { run.role == role }).size() > 0 }
 
 tests: [
-    ["exact reconstruction and roles", () => {
+    Test("exact reconstruction and roles", () => {
         source: "// comment\nvalue: \"a\\n\" + 42\nok: true\nthis.x = null\nif(ok) { value }\n"
         result: Highlighting.runs(source, Highlighting.makeBudget())
-        A.check(result.colored, "colored")
-        A.equal(joined(result.runs), source, "runs reproduce source")
+        // Colored.
+        Assertions.require(result.colored)
+        // Runs reproduce source.
+        Assertions.require(joined(result.runs) == source)
         Array("comment", "string", "escape", "number", "operator", "punctuation").each((role) => {
-            A.check(hasRole(result.runs, role), "role present: " + role)
+            // Role present: <role>.
+            Assertions.require(hasRole(result.runs, role))
         })
-        result.runs.each((run) => { A.check(Highlighting.roleClasses.containsKey(run.role), "known role") })
-        A.equal(Highlighting.roleClasses.size(), 11, "eleven fixed role classes")
-    }],
-    ["empty and invalid source", () => {
+        result.runs.each((run) => { Assertions.require(Highlighting.roleClasses.containsKey(run.role)) }) // Known role.
+        // Eleven fixed role classes.
+        Assertions.require(Highlighting.roleClasses.size() == 11)
+    }),
+    Test("empty and invalid source", () => {
         empty: Highlighting.runs("", Highlighting.makeBudget())
-        A.check(empty.colored, "empty colored")
-        A.equal(joined(empty.runs), "", "empty reconstruction")
+        // Empty colored.
+        Assertions.require(empty.colored)
+        // Empty reconstruction.
+        Assertions.require(joined(empty.runs) == "")
         invalid: Highlighting.runs("\"unterminated", Highlighting.makeBudget())
-        A.equal(joined(invalid.runs), "\"unterminated", "invalid reconstruction")
-    }],
-    ["block and document budgets", () => {
+        // Invalid reconstruction.
+        Assertions.require(joined(invalid.runs) == "\"unterminated")
+    }),
+    Test("block and document budgets", () => {
         budget: Highlighting.makeBudget()
         index: 0
         while(index < Config.highlighting.maxBlocksPerDocument) {
             Highlighting.runs("x", budget)
             index = index + 1
         }
-        A.equal(Highlighting.runs("x", budget).reason, "block-limit", "65th candidate uncolored")
-        A.equal(Highlighting.runs(A.repeat("x", 32769), Highlighting.makeBudget()).reason, "block-size", "32769 units")
+        // 65th candidate uncolored.
+        Assertions.require(Highlighting.runs("x", budget).reason == "block-limit")
+        // 32769 units.
+        Assertions.require(
+            Highlighting.runs(Support.repeat("x", 32769), Highlighting.makeBudget()).reason ==
+                "block-size"
+        )
         docBudget: Highlighting.makeBudget()
-        block: A.repeat("x", 32768)
+        block: Support.repeat("x", 32768)
         Highlighting.runs(block, docBudget)
         Highlighting.runs(block, docBudget)
         Highlighting.runs(block, docBudget)
         Highlighting.runs(block, docBudget)
-        A.equal(Highlighting.runs("x", docBudget).reason, "document-size", "131072 units per document")
-    }],
-    ["supplementary scalars use two UTF-16 units", () => {
-        emoji: A.decode(Array(240, 159, 152, 128))
-        A.equal(Highlighting.runs(A.repeat(emoji, 16385), Highlighting.makeBudget()).reason, "block-size", "16385 emoji exceed 32768 units")
-    }],
-    ["oversized blocks remain visible and uncolored", () => {
-        A.check(Highlighting.codeBlock(A.repeat("x", 40000), "protos", Highlighting.makeBudget(), (t) => { t }) != null, "node produced")
-    }]
+        // 131072 units per document.
+        Assertions.require(Highlighting.runs("x", docBudget).reason == "document-size")
+    }),
+    Test("supplementary scalars use two UTF-16 units", () => {
+        emoji: Support.decode(Array(240, 159, 152, 128))
+        // 16385 emoji exceed 32768 units.
+        Assertions.require(
+            Highlighting.runs(Support.repeat(emoji, 16385), Highlighting.makeBudget()).reason ==
+                "block-size"
+        )
+    }),
+    Test("oversized blocks remain visible and uncolored", () => {
+        // Node produced.
+        Assertions.require(Highlighting.codeBlock(Support.repeat("x", 40000), "protos", Highlighting.makeBudget(), (t) => { t }) != null)
+    })
 ]
+
+tests.freeze()

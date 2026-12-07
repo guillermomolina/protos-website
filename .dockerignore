@@ -6,6 +6,12 @@ dist
 # Only the prepared runtime data is admitted from .prepared/.
 .prepared/*
 !.prepared/data
-tests/acceptance
+# Development-only test sources, fixtures and support (never in the image).
+tests.toml
+tests/native
+tests/repository
+tests/performance
 tests/support
 tests/fixtures
+__pycache__
+*.pyc
