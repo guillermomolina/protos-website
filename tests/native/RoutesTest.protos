@@ -10,6 +10,8 @@ Text: import("../../Site/Text.protos")
 LegacyRoutes: import("../../Site/LegacyRoutes.protos")
 Sitemap: import("../../Site/Sitemap.protos")
 Routes: import("../../Site/Routes.protos")
+Catalog: import("../../Site/Catalog.protos")
+Documents: import("../../Site/Documents.protos")
 Http: import("../../Site/Http.protos")
 Service: import("../../Site/Service.protos")
 Upstreams: import("../../Site/Upstreams.protos")
@@ -864,6 +866,114 @@ tests: [
         Assertions.require(calls == 2)
         // Changed validator.
         Assertions.require(Http.headerValue(changed.headers, "ETag") != tag)
+    }),
+    Test("canonical document caches bytes and validator", () => {
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        path: "spec/PROTOS_LANGUAGE_SPEC.md"
+        descriptor: Documents.select(catalog, path)
+        normalized: Documents.normalize(
+            descriptor, 200, Support.utf8(F.source)
+        )
+        Assertions.require(normalized.ok)
+        document: normalized.document
+
+        worker: Routes.makeWorker(null)
+        worker.site = fixtureService().site()
+        state: "fresh"
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^null }
+            if(operation == "catalog") {
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    state: state
+                    snapshot: snapshot
+                    catalog: catalog
+                }
+            }
+            if(operation == "document") {
+                Assertions.require(arguments[0] == catalog.revision)
+                Assertions.require(arguments[1] == path)
+                ^{
+                    status: "ok"
+                    document: document
+                }
+            }
+            Error { message: "Unexpected document operation" }.signal()
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+        url: "/docs/document/" + path
+
+        first: dispatch(requestFor(url))
+        Assertions.require(first.status == 200)
+
+        tag: Http.headerValue(first.headers, "ETag")
+        Assertions.require(tag == Http.etag(Text.sha256Hex(first.body)))
+
+        key: "page:" + catalog.revision + ":" + path + ":" +
+            document.blobSha + ":fresh"
+
+        cached: worker.pages.lookup(key, 0)
+        Assertions.require(cached.state == "fresh")
+        payload: cached.entry.payload
+
+        // Retain both representation and validator.
+        Assertions.require(payload.tag == tag)
+        Assertions.require(
+            Text.decodeExact(payload.bytes) ==
+                Text.decodeExact(first.body)
+        )
+
+        // Account for the complete retained representation.
+        Assertions.require(
+            cached.entry.cost == payload.bytes.size() + payload.tag.size()
+        )
+
+        // Unconditional cache hit.
+        second: dispatch(requestFor(url))
+        Assertions.require(second.status == 200)
+        Assertions.require(Http.headerValue(second.headers, "ETag") == tag)
+        Assertions.require(
+            Text.decodeExact(second.body) ==
+                Text.decodeExact(first.body)
+        )
+
+        // Conditional cache hit.
+        conditional: requestFor(url)
+        conditional.headers = Array(Http.header("If-None-Match", tag))
+
+        third: dispatch(conditional)
+        Assertions.require(third.status == 304)
+        Assertions.require(third.body == null)
+        Assertions.require(Http.headerValue(third.headers, "ETag") == tag)
+
+        // HEAD retains the same validator.
+        head: requestFor(url)
+        head.method = "HEAD"
+        head.headers = Array(Http.header("If-None-Match", tag))
+        Assertions.require(dispatch(head).status == 304)
+
+        // The original immutable cache entry is retained.
+        retained: worker.pages.lookup(key, 0)
+        Assertions.require(retained.entry.payload === payload)
+
+        // A catalog state change selects a different representation.
+        state = "stale"
+        changed: dispatch(conditional)
+        Assertions.require(changed.status == 200)
+        changedTag: Http.headerValue(changed.headers, "ETag")
+        Assertions.require(changedTag != tag)
+        Assertions.require(
+            changedTag == Http.etag(Text.sha256Hex(changed.body))
+        )
     }),
     Test("route registry", () => {
         // Changelog routes.

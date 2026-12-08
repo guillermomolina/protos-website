@@ -319,14 +319,17 @@ documentPage: (worker, request, path) => {
     document: loaded.document
     if(document.revision != catalog.revision) { ^errorPage(worker, request, 503, "/docs/document/" + path) }
     key: "page:" + catalog.revision + ":" + path + ":" + document.blobSha + ":" + worker.catalogState
-    cached: worker.pages.lookup(key, 0)
-    if(cached.state != "missing") { ^htmlBytes(request, 200, cached.entry.payload) }
-    rendered: Render.page(site.shell, Pages.document(catalog, worker.catalogState, document))
-    if(!rendered.ok) { ^errorPage(worker, request, 503, "/docs/document/" + path) }
-    // Immutable identity: LRU-bounded, never time-expired within the Worker.
-    worker.pages.insert(key, null, catalog.revision, rendered.bytes, rendered.bytes.size(), 0,
-        9223372036854775807, 9223372036854775807)
-    htmlBytes(request, 200, rendered.bytes)
+    // Cache the rendered bytes together with their content-derived validator.
+    response: cachedRepresentation(worker, request, key, catalog.revision,
+        Http.contentTypes["html"], () => {
+            rendered: Render.page(site.shell,
+                Pages.document(catalog, worker.catalogState, document))
+            if(rendered.ok) { rendered.bytes } else { null }
+        })
+    if(response.status == 503) {
+        ^errorPage(worker, request, 503, "/docs/document/" + path)
+    }
+    response
 }
 
 // ---------------------------------------------------------------------------
