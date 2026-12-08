@@ -16,12 +16,13 @@ R: import("./RepositorySupport.protos")
 
 // Application and test SOURCE directories inspected by these contracts.
 sourceDirectories: Array(
-    "Main", "Handler", "Site", "TransportTests",
-    "tests/native", "tests/repository", "tests/performance"
+    "Main", "Handler", "Site",
+    "tests/native", "tests/repository", "tests/performance",
+    "tests/transport"
 )
 
 // Entry modules run as the initial module (ambient output is permitted).
-entryDirectories: Array("Main", "TransportTests")
+entryDirectories: Array("Main")
 
 forbiddenTokens: Array(
     "Bytes." + "fromArray",
@@ -72,6 +73,10 @@ performanceSources: Array(
     "tests/performance/CachePerformance.protos"
 )
 
+transportSources: Array(
+    "tests/transport/TransportTest.protos"
+)
+
 supportSources: Array(
     "tests/native/Support.protos",
     "tests/native/Fixtures.protos",
@@ -85,7 +90,10 @@ removedPaths: Array(
     "WebsiteTests/module.protos",
     "tests/native/RunAll.protos",
     "tests/native/Assert.protos",
-    "tests/acceptance/test_repository.py"
+    "tests/acceptance/test_repository.py",
+    "TransportTests",
+    "TransportTests/module.protos",
+    "tests/support/fixture_server.py"
 )
 
 // Every `.protos` SOURCE path in the inspected directories, read through the
@@ -201,9 +209,10 @@ tests: [
         expectedGroups: Array(
             Array("default", functionalSources),
             Array("repository", repositorySources),
-            Array("performance", performanceSources)
+            Array("performance", performanceSources),
+            Array("transport", transportSources)
         )
-        // Exactly the three expected groups.
+        // Exactly the four expected groups.
         Assertions.require(groupEntries.size() == expectedGroups.size())
 
         registered: Map()
@@ -228,8 +237,8 @@ tests: [
             }
         }
 
-        // Exactly the twenty registered sources.
-        Assertions.require(registered.size() == 20)
+        // Exactly the twenty-one registered sources.
+        Assertions.require(registered.size() == 21)
 
         for(source in supportSources) {
             // Support <source> exists and is not registered.
@@ -237,7 +246,7 @@ tests: [
             Assertions.require(!registered.containsKey(source))
         }
 
-        // Transport tests are not registered.
+        // The obsolete package runner is not registered.
         registered.each((source, group) => {
             Assertions.require(!Text.startsWith(source, "TransportTests/"))
         })
@@ -255,13 +264,16 @@ tests: [
         // Application exports retained.
         Assertions.require(Text.contains(manifestText, "Main = \"Main\""))
         Assertions.require(Text.contains(manifestText, "Handler = \"Handler\""))
-        Assertions.require(Text.contains(manifestText, "TransportTests = \"TransportTests\""))
+        Assertions.require(!Text.contains(manifestText, "TransportTests"))
 
         makefile: R.readText(fs, "Makefile")
         // Functional targets use the standard Test Tool.
         Assertions.require(Text.contains(makefile, "$(PROTOS) test --project ."))
         // No compatibility route runs the removed package entry.
         Assertions.require(!Text.contains(makefile, "run WebsiteTests"))
+        Assertions.require(!Text.contains(makefile, "TransportTests"))
+        Assertions.require(!Text.contains(makefile, "fixture_server.py"))
+        Assertions.require(Text.contains(makefile, "--group transport --allow-network --allow-timing"))
         // No route runs the removed private runner.
         Assertions.require(!Text.contains(makefile, "RunAll.protos"))
         // No Python acceptance execution.
@@ -272,6 +284,8 @@ tests: [
         Assertions.require(!Text.contains(dockerfile, "WebsiteTests"))
         // The production image copies no functional test sources.
         Assertions.require(!Text.contains(dockerfile, "tests/native"))
+        Assertions.require(!Text.contains(dockerfile, "tests/transport"))
+        Assertions.require(!Text.contains(dockerfile, "TransportTests"))
     }),
     Test("no external source dependency", (environment) => {
         fs: environment.filesystem

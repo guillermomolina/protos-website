@@ -29,3 +29,7 @@ performance = [
     "tests/performance/RenderingPerformance.protos",
     "tests/performance/CachePerformance.protos"
 ]
+
+transport = [
+    "tests/transport/TransportTest.protos"
+]

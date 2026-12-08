@@ -1,0 +1,175 @@
+// Real loopback HTTP transport tests.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Server: import("std:http/server").Server
+UrlClient: import("std:http/url_client").UrlClient
+IpAddress: import("std:network/ip_addresses").IpAddress
+Text: import("../../Site/Text.protos")
+
+loopback: IpAddress(4, 2130706433)
+
+request: (environment, port) => {
+    UrlClient.requestOne(
+        "http://127.0.0.1:" + Text.decimal(port) + "/",
+        {
+            method: "GET"
+            headers: Array(
+                Array("Accept-Encoding",
+                    Encoding.Latin1.encode("identity"))
+            )
+            body: null
+        },
+        {
+            maxStatusLineBytes: 8192
+            maxHeaderBytes: 32768
+            maxHeaderFields: 100
+            maxResponseBodyBytes: 65536
+        },
+        network: environment.network,
+        resolver: null,
+        trust: null
+    )
+}
+
+observe: (timing, future, nanoseconds) => {
+    deadline: timing.monotonicNanoseconds() + nanoseconds
+    Error.handle(() => {
+        DeadlineExceeded.handle(() => {
+            response: timing.observeUntil(
+                future, deadline
+            ).value()
+            {
+                kind: "response"
+                response: response
+            }
+        }, (error) => {
+            { kind: "deadline" }
+        })
+    }, (error) => {
+        { kind: "failed" }
+    })
+}
+
+terminal: (future) => {
+    Error.handle(() => {
+        future.value()
+        "value"
+    }, (error) => { "error" })
+}
+
+withFixture: (environment, delay, closeWithoutResponse, exercise) => {
+    timing: environment.timing
+    listener: environment.network.listenTcp(
+        ipVersion: 4,
+        address: loopback,
+        port: null
+    ).value()
+
+    origin: (() => {
+        accepted: listener.accept().value()
+        if(closeWithoutResponse) {
+            (() => {
+                accepted.read(4096).value()
+            }).ensure(() => {
+                accepted.close().value()
+            })
+        } else {
+            Server.serveOne.owning(
+                accepted,
+                (incoming) => {
+                    if(delay > 0) {
+                        timing.atNanoseconds(
+                            timing.monotonicNanoseconds() + delay
+                        ).value()
+                    }
+                    {
+                        status: 200
+                        headers: Array(
+                            Array("Content-Type",
+                                Encoding.Latin1.encode("text/plain"))
+                        )
+                        body: Encoding.UTF8.encode("ok")
+                    }
+                },
+                null
+            ).value()
+        }
+    }).future()
+
+    (() => {
+        exchange: request(environment, listener.localPort())
+        (() => {
+            exercise(exchange, origin)
+        }).ensure(() => {
+            exchange.cancel()
+            terminal(exchange)
+        })
+    }).ensure(() => {
+        origin.cancel()
+        (() => {
+            listener.close().value()
+        }).ensure(() => {
+            terminal(origin)
+        })
+    })
+}
+
+tests: [
+    Test("successful HTTP response", (environment) => {
+        withFixture(environment, 0, false, (exchange, origin) => {
+            outcome: observe(
+                environment.timing, exchange, 5000000000
+            )
+            Assertions.require(outcome.kind == "response")
+            Assertions.require(outcome.response.status == 200)
+            origin.value()
+        })
+    }),
+
+    Test("deadline observation signals DeadlineExceeded", (environment) => {
+        withFixture(environment, 3000000000, false, (exchange, origin) => {
+            outcome: observe(
+                environment.timing, exchange, 1000000000
+            )
+            Assertions.require(outcome.kind == "deadline")
+        })
+    }),
+
+    Test("cancelled Future reaches a terminal outcome", (environment) => {
+        withFixture(environment, 3000000000, false, (exchange, origin) => {
+            expired: observe(
+                environment.timing, exchange, 1000000000
+            )
+            Assertions.require(expired.kind == "deadline")
+            exchange.cancel()
+            outcome: terminal(exchange)
+            Assertions.require(
+                outcome == "value" || outcome == "error"
+            )
+        })
+    }),
+
+    Test("connection closure is a failure, not a deadline", (environment) => {
+        withFixture(environment, 0, true, (exchange, origin) => {
+            outcome: observe(
+                environment.timing, exchange, 5000000000
+            )
+            Assertions.require(outcome.kind == "failed")
+            origin.value()
+        })
+    }),
+
+    Test("late response after an expired observation settles", (environment) => {
+        withFixture(environment, 1000000000, false, (exchange, origin) => {
+            expired: observe(
+                environment.timing, exchange, 200000000
+            )
+            Assertions.require(expired.kind == "deadline")
+            Assertions.require(terminal(exchange) == "value")
+            origin.value()
+        })
+    })
+]
+
+tests.freeze()

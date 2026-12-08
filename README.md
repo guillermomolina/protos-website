@@ -68,7 +68,7 @@ repository renders, navigates and serves it without maintaining a content fork.
 - `Site/*.protos` and `tests/**/*.protos` are SOURCE files with bare
   top-level bindings, imported with exact relative paths such as
   `import("./Http.protos")`. Only package MODULE initializers (`Main`,
-  `Handler`, `TransportTests`) publish with `this.name:`.
+  `Handler`) publish with `this.name:`.
 - Arrays are fixed-size. Variable-size results are built with
   `Site/ArrayAccumulator.protos` (chunk merging, order preserving); small
   bounded copies use `std:collections/array` (`append`, `filter`, `map`,
@@ -85,7 +85,7 @@ repository renders, navigates and serves it without maintaining a content fork.
 ## Application package
 
 - `package.toml` / `protos.lock`: the dependency-free website package,
-  exporting `Main`, `Handler` and `TransportTests`. Test Tool suites are
+  exporting `Main` and `Handler`. Test Tool suites are
   registered in `tests.toml`, not exported. The dependency-free resolution
   input contains no exports, so `protos.lock` is unchanged by export edits.
 - `protos-runtime.lock.json`: Native runtime `0.4.272-SNAPSHOT`,
@@ -109,13 +109,12 @@ This is not a wire-level access log.
 
 Order: prepare, check, test, run, smoke. Preparation uses Bash,
 jq, OpenSSL and standard Linux utilities. Python is required only by
-the external loopback transport fixture server and the production smoke
-checks, not to prepare, build, test or run the production image.
+the production smoke checks, not to prepare, build, test or run the production image.
 
 ```sh
 make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 make check
-make test PROTOS=/home/guille/.local/bin/protos   # protos test: functional + repository groups
+make test PROTOS=/home/guille/.local/bin/protos   # protos test: functional + repository + transport groups
 make run PROTOS=/home/guille/.local/bin/protos    # http://127.0.0.1:18080/
 ```
 
@@ -140,6 +139,9 @@ upstreams are unavailable; upstream-dependent pages answer 503.
 
 The suites run on the standard Protos Test Tool, `protos test` (TOOL017,
 decision D278-C1). They require a Protos runtime that contains TOOL017.
+The transport group additionally requires I196 (D282-B1),
+validated on Native 0.4.286-SNAPSHOT at
+`4f340f8d22278587e12f03e24e03367f367e692d`.
 At task allocation the latest published public prerelease was `v0.4.272`,
 which does **not** include TOOL017 and cannot run project tests. TOOL017
 is merged into Protos main; its availability in a published Native
@@ -173,7 +175,7 @@ runtimes are accepted.
 
 - **Registration.** The root `tests.toml` (`test-manifest-version = 1`)
   registers every test SOURCE in exactly one group: `default` (functional),
-  `repository` and `performance`. Registration and declaration order give
+  `repository`, `performance` and `transport`. Registration and declaration order give
   the logical order. Support sources (`tests/native/Support.protos`,
   `tests/native/Fixtures.protos`, `tests/repository/RepositorySupport.protos`,
   `tests/performance/Fixtures.protos`, `tests/performance/Measurement.protos`)
@@ -190,16 +192,19 @@ runtimes are accepted.
 - **Explicit grants.** No ambient capability exists. A Case receives one
   `environment` argument: `stdout`/`stderr` always,
   `environment.filesystem` only with `--fixtures DIR` (read-only, confined
-  to DIR) and `environment.timing` only with `--allow-timing`. Network,
-  Resolver, Clock, Entropy and process execution are never granted.
+  to DIR) and `environment.timing` only with `--allow-timing`.
+  The transport group alone receives explicit `environment.network`
+  through `--allow-network`. Its fixtures use numeric loopback endpoints.
+  Resolver, Clock, Entropy and process execution are never granted
+  by the website test targets.
 - **Parallelism, selection and sharding.** `--jobs N` runs Cases in
   parallel; `--file`, `--directory` and `--case CASE_REF` select exactly;
   `--list-cases` prints every CaseRef; `--shard-count N --shard-run K`
   partitions the logical order. Captured output of successful Cases is
   shown with `--show-output`.
 - **Group-specific selection.** The Makefile forwards official selectors
-  unchanged through `NATIVE_TEST_ARGS`, `REPOSITORY_TEST_ARGS` and
-  `PERFORMANCE_TEST_ARGS`, each applied only to its own group. `TEST_ARGS`
+  unchanged through `NATIVE_TEST_ARGS`, `REPOSITORY_TEST_ARGS`,
+  `PERFORMANCE_TEST_ARGS` and `TRANSPORT_TEST_ARGS`, each applied only to its own group. `TEST_ARGS`
   is a convenience alias accepted only by an individual group target;
   aggregate `make test` and `make check` reject a non-empty `TEST_ARGS`, so
   a functional `--file` never reaches repository Cases and a CaseRef never
@@ -210,13 +215,15 @@ runtimes are accepted.
   are listed independently, never concatenated.
 
 ```sh
-make test                          # functional + repository groups
+make test                          # functional + repository + transport groups
 make test-native TEST_JOBS=8       # functional group
 make test-repository               # repository group, read-only checkout
 make test-performance              # performance group, serial, timed
 make test-list LIST_GROUP=default
 make test-list LIST_GROUP=repository
 make test-list LIST_GROUP=performance
+make test-list LIST_GROUP=transport
+make test-transport TRANSPORT_TEST_JOBS=5
 make test-native TEST_ARGS='--file tests/native/MarkdownTest.protos'
 make test NATIVE_TEST_ARGS='--shard-count 4 --shard-run 1' REPOSITORY_TEST_ARGS='--case CASE_REF'
 ```
@@ -270,9 +277,9 @@ SOURCE directories through the read-only Case filesystem:
   bootstrap, no external dependency or Protos checkout, and the Test Tool
   architecture: `tests.toml` is parsed structurally with the Standard
   Library TOML 1.0 parser (`std:toml/toml`) and its root fields, version,
-  three groups and exact ordered inventory of 20 unique regular-file
-  sources are compared; support sources and `TransportTests` stay
-  unregistered; the private runner and `WebsiteTests` export are removed;
+  four groups and exact ordered inventory of 21 unique regular-file
+  sources are compared; support sources stay unregistered;
+  both obsolete private runners and their exports are removed;
   Makefile routes. Every `Files.glob` match must be a regular file.
 - `HistoricalRoutesTest`: the 123 audited routes, classifications,
   dispositions, registry parity with `Site/LegacyRoutes.protos`, the exact
@@ -320,22 +327,22 @@ Interpretation:
   recorded baseline on a published TOOL017 runtime and a stable reference
   machine, which do not exist at this point.
 
-### Real transport tests and production smoke checks
+### Transport group (`--allow-network --allow-timing`)
 
-These remain separate integration entries:
+Five standard Cases in `tests/transport/TransportTest.protos` exercise
+real loopback HTTP with independent ephemeral TCP listeners and
+the Standard Library HTTP server, UrlClient and Timing.
+They cover successful responses, observation deadlines, explicit
+cancellation and terminal settlement of the original Future,
+connection closure without response, and late settlement.
+No Python fixture, external runner, fixed port or Resolver is needed.
+Network is an ordinary explicit TCP grant, not loopback confinement.
+The website production service never contacts these fixtures.
 
-1. **Real transport contract tests** — `make test-transport` runs the
-   test-only `TransportTests` package entry (`--allow-network
-   --allow-resolver --allow-timing`) against `tests/support/fixture_server.py`
-   on loopback: success, delayed response past the deadline, cancellation
-   and the original Future's terminal outcome, connection closure, late
-   response. They stay outside `protos test` because the Test Tool grants
-   no Network or Resolver capability and a Case cannot start the external
-   fixture server; simulated transport would not provide equivalent
-   coverage. The website itself never contacts this server.
-2. **Website smoke tests against a running service** — `make smoke` (and
-   `make smoke-fixture` for a service started without upstream
-   reachability).
+### Production smoke checks
+
+`make smoke` and `make smoke-fixture` remain separate integration
+checks against a running website service.
 
 ```sh
 make check

@@ -7,4 +7,3 @@ version = "1.0.0"
 [exports]
 Main = "Main"
 Handler = "Handler"
-TransportTests = "TransportTests"

@@ -64,10 +64,7 @@ COPY --chown=root:root package.toml protos.lock protos-runtime.lock.json ./
 COPY --chown=root:root Main ./Main
 COPY --chown=root:root Handler ./Handler
 COPY --chown=root:root Site ./Site
-# Package exports declared in package.toml must resolve; the TransportTests
-# entry is never started by the image and receives no grants. Test Tool
-# suites (tests.toml, tests/**) are development-only and are not copied.
-COPY --chown=root:root TransportTests ./TransportTests
+# Test Tool suites (tests.toml, tests/**) are development-only.
 COPY --chown=root:root .prepared/data /data
 RUN chmod -R a-w /app /data
 

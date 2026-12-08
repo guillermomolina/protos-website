@@ -3,7 +3,7 @@
 #   make prepare CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 #   make run     [PROTOS=/home/user/.local/bin/protos]
 #   make check   repository and preparation contract validation
-#   make test    functional + repository groups (standard Protos Test Tool)
+#   make test    functional + repository + transport groups (standard Protos Test Tool)
 #   make test-performance  offline performance workloads (serial, timed)
 #   make smoke   integrated local validation against a running service
 #   make clean   remove generated preparation outputs only
@@ -27,9 +27,11 @@ PYTHON ?= python3
 TEST_JOBS ?= 8
 REPOSITORY_TEST_JOBS ?= 4
 PERFORMANCE_TEST_JOBS ?= 1
+TRANSPORT_TEST_JOBS ?= 5
 NATIVE_TEST_ARGS ?=
 REPOSITORY_TEST_ARGS ?=
 PERFORMANCE_TEST_ARGS ?=
+TRANSPORT_TEST_ARGS ?=
 TEST_ARGS ?=
 LIST_GROUP ?= default
 
@@ -40,13 +42,13 @@ help:
 	  'make prepare   Prepare local website data' \
 	  'make run       Run the Native website service on $(BASE_URL)' \
 	  'make check     Validate manifest, lock, prepared data and fixtures' \
-	  'make test      Functional and repository groups (TEST_ARGS rejected)' \
+	  'make test      Functional, repository and transport groups (TEST_ARGS rejected)' \
 	  'make test-tool-check  Discovery-only probe requiring project testing (TOOL017)' \
 	  'make test-native      Functional group; NATIVE_TEST_ARGS or TEST_ARGS' \
 	  'make test-repository  Repository group; REPOSITORY_TEST_ARGS or TEST_ARGS' \
 	  'make test-performance Performance group; PERFORMANCE_TEST_ARGS or TEST_ARGS' \
-	  'make test-list LIST_GROUP=default|repository|performance  One group listing' \
-	  'make test-transport   Real UrlClient/Timing contract tests (loopback)' \
+	  'make test-list LIST_GROUP=default|repository|performance|transport  One group listing' \
+	  'make test-transport   Transport group; TRANSPORT_TEST_ARGS or TEST_ARGS' \
 	  'make smoke     HTTP acceptance against a running local service' \
 	  'make clean     Remove generated preparation outputs'
 
@@ -69,11 +71,12 @@ check: test-aggregate-guard
 test: test-aggregate-guard
 	$(MAKE) test-native
 	$(MAKE) test-repository
+	$(MAKE) test-transport
 
 # A selector in TEST_ARGS would reach every group of an aggregate run (a
 # functional --file to repository Cases, a CaseRef to the wrong group).
 test-aggregate-guard:
-	$(if $(strip $(TEST_ARGS)),$(error TEST_ARGS is ambiguous for aggregate targets; use NATIVE_TEST_ARGS, REPOSITORY_TEST_ARGS or PERFORMANCE_TEST_ARGS, or run one group target))
+	$(if $(strip $(TEST_ARGS)),$(error TEST_ARGS is ambiguous for aggregate targets; use NATIVE_TEST_ARGS, REPOSITORY_TEST_ARGS, PERFORMANCE_TEST_ARGS or TRANSPORT_TEST_ARGS, or run one group target))
 	@:
 
 # Discovery-only capability probe. Older Test Tools (v0.4.272) silently
@@ -124,14 +127,11 @@ test-performance: test-tool-check
 test-list: test-tool-check
 	$(PROTOS) test --project . --group $(LIST_GROUP) --list-cases
 
-# Real UrlClient/Timing contract tests against the loopback fixture server
-# (test-only entry; minimal grants). Kept outside `protos test`: the Test
-# Tool grants no Network or Resolver capability and Cases cannot start the
-# external fixture server.
-test-transport:
-	$(PYTHON) tests/support/fixture_server.py --port 18181 & server=$$!; \
-	  trap 'kill $$server' EXIT; sleep 1; \
-	  $(PROTOS) run --allow-network --allow-resolver --allow-timing TransportTests
+# Real loopback HTTP transport; explicit Network and Timing grants.
+test-transport: test-tool-check
+	$(PROTOS) test --project . \
+	  --group transport --allow-network --allow-timing \
+	  --jobs $(TRANSPORT_TEST_JOBS) $(TRANSPORT_TEST_ARGS) $(TEST_ARGS)
 
 smoke:
 	$(PYTHON) scripts/smoke-production.py --base-url '$(BASE_URL)' --mode public
