@@ -1,51 +1,96 @@
 // Bounded application-local Array accumulation.
 //
-// Ordinary Protos Arrays are fixed-size. This accumulator merges equal-level
-// chunks (binary-counter style), preserving insertion order and copying each
-// appended reference O(log N) times in total. Accumulators are private to the
-// operation that builds an Array and are never sent to another Actor.
+// Ordinary Protos Arrays are fixed-size. This accumulator keeps a singleton
+// directly and stores further references in linked fixed-size chunks of 64
+// positions, filled by index. finish copies every reference once into a
+// fresh exact-length Array, so appends plus one finish copy references
+// linearly. Accumulators are private to the operation that builds an Array
+// and are never sent to another Actor.
+
+chunkSize: 64
+
+// Exact-length null-filled Array built by doubling over the binary
+// decomposition of `count`.
+nulls: (count) => {
+    result: Array()
+    block: Array(null)
+    remaining: count
+    while(remaining > 0) {
+        if(remaining.mod(2) == 1) { result = Array(...result, ...block) }
+        remaining = remaining.div(2)
+        if(remaining > 0) { block = Array(...block, ...block) }
+    }
+    result
+}
+
+// Frozen template; each chunk is an independent writable spread copy.
+chunkTemplate: nulls(chunkSize)
+chunkTemplate.freeze()
+
+newChunk: () => {
+    {
+        items: Array(...chunkTemplate)
+        next: null
+    }
+}
 
 create: () => {
     {
-        chunks: Map()
-        maxLevel: -1
+        first: null
+        head: null
+        tail: null
+        cursor: 0
         count: 0
     }
 }
 
 append: (accumulator, value) => {
-    chunk: Array(value)
-    level: 0
-
-    while(accumulator.chunks.containsKey(level)) {
-        chunk = Array(...accumulator.chunks[level], ...chunk)
-        accumulator.chunks.remove(level)
-        level = level + 1
+    count: accumulator.count
+    if(count == 0) {
+        accumulator.first = value
+    } else {
+        if(count == 1) {
+            chunk: newChunk()
+            chunk.items[0] = accumulator.first
+            chunk.items[1] = value
+            accumulator.first = null
+            accumulator.head = chunk
+            accumulator.tail = chunk
+            accumulator.cursor = 2
+        } else {
+            if(accumulator.cursor == chunkSize) {
+                chunk: newChunk()
+                accumulator.tail.next = chunk
+                accumulator.tail = chunk
+                accumulator.cursor = 0
+            }
+            accumulator.tail.items[accumulator.cursor] = value
+            accumulator.cursor = accumulator.cursor + 1
+        }
     }
-
-    accumulator.chunks[level] = chunk
-
-    if(level > accumulator.maxLevel) {
-        accumulator.maxLevel = level
-    }
-
-    accumulator.count = accumulator.count + 1
+    accumulator.count = count + 1
     null
 }
 
 size: (accumulator) => { accumulator.count }
 
 finish: (accumulator) => {
-    result: Array()
-    level: accumulator.maxLevel
-
-    while(level >= 0) {
-        if(accumulator.chunks.containsKey(level)) {
-            result = Array(...result, ...accumulator.chunks[level])
+    count: accumulator.count
+    if(count == 0) { ^Array() }
+    if(count == 1) { ^Array(accumulator.first) }
+    result: nulls(count)
+    index: 0
+    chunk: accumulator.head
+    while(chunk != null) {
+        items: chunk.items
+        limit: if(chunk.next == null) { accumulator.cursor } else { chunkSize }
+        position: 0
+        while(position < limit) {
+            result[index] = items[position]
+            index = index + 1
+            position = position + 1
         }
-
-        level = level - 1
+        chunk = chunk.next
     }
-
     result
 }

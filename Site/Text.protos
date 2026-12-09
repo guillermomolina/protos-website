@@ -12,6 +12,10 @@ Acc: import("./ArrayAccumulator.protos")
 decimalDigits: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 hexDigits: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
 
+// Lowercase hexadecimal digits as ASCII octets, indexed by nibble.
+hexOctets: Encoding.UTF8.encode("0123456789abcdef")
+hexOctets.freeze()
+
 // ---------------------------------------------------------------------------
 // Bytes and builders
 
@@ -46,12 +50,60 @@ decodeUtf8: (bytes) => {
     EncodingError.handle(() => { Encoding.UTF8.decode(bytes) }, (error) => { null })
 }
 
-// Strict UTF-8 preserving every scalar, including an initial U+FEFF: a
-// synthetic BOM is prepended so the decoder consumes it instead.
+// Strict UTF-8 preserving every scalar, including an initial U+FEFF: the
+// strict decoder consumes exactly one initial BOM, which is restored here.
 decodeExact: (bytes) => {
+    decoded: EncodingError.handle(() => { Encoding.UTF8.decode(bytes) }, (error) => { null })
+    if(decoded == null) { ^null }
+    if(bytes.size() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191) { ^"\u{feff}".concat(decoded) }
+    decoded
+}
+
+// ---------------------------------------------------------------------------
+// Private UTF-8 range helpers over prepared (already encoded) Bytes
+
+// True when the prepared needle occurs in source at octet offset `at`.
+bytesMatchAt: (source, sourceSize, needle, needleSize, at) => {
+    if(at < 0 || at + needleSize > sourceSize) { ^false }
+    index: 0
+    while(index < needleSize) {
+        if(source[at + index] != needle[index]) { ^false }
+        index = index + 1
+    }
+    true
+}
+
+// Lowest octet offset at or after `from` where the prepared nonempty needle
+// occurs, or -1. A well-formed needle starts with a scalar-leading octet, so
+// every match lies on a scalar boundary of a well-formed source.
+findBytes: (source, sourceSize, needle, needleSize, from) => {
+    last: sourceSize - needleSize
+    first: needle[0]
+    position: from
+    while(position <= last) {
+        if(source[position] == first && (needleSize == 1 || bytesMatchAt(source, sourceSize, needle, needleSize, position))) { ^position }
+        position = position + 1
+    }
+    -1
+}
+
+// Append octets [start, end) of prepared Bytes to a builder.
+appendRange: (target, bytes, start, end) => {
+    index: start
+    while(index < end) {
+        target.add(bytes[index])
+        index = index + 1
+    }
+    null
+}
+
+// Text of complete UTF-8 scalars at octets [start, end); a leading U+FEFF
+// survives through the builder contract.
+rangeText: (bytes, start, end) => {
+    if(start == end) { ^"" }
     target: builder()
-    appendBytes(target, bytes)
-    EncodingError.handle(() => { Encoding.UTF8.decode(target) }, (error) => { null })
+    appendRange(target, bytes, start, end)
+    build(target)
 }
 
 // First UTF-8 octet of a one-scalar String (its ASCII code when < 128).
@@ -98,9 +150,10 @@ slice: (text, start, end) => {
 
 // True when `needle` occurs at scalar index `at` (false beyond the end).
 matchesAt: (text, needle, at) => {
-    if(at < 0 || at + needle.size() > text.size()) { ^false }
+    needleSize: needle.size()
+    if(at < 0 || at + needleSize > text.size()) { ^false }
     index: 0
-    while(index < needle.size()) {
+    while(index < needleSize) {
         if(text[at + index] != needle[index]) { ^false }
         index = index + 1
     }
@@ -110,11 +163,28 @@ matchesAt: (text, needle, at) => {
 // Lowest match at or after `start`, or -1. An empty needle matches at
 // `start`. `start` must lie within 0..text.size().
 indexOf: (text, needle, start) => {
-    if(start < 0 || start > text.size()) { Error { message: "text search start out of range" }.signal() }
-    position: start
-    last: text.size() - needle.size()
+    length: text.size()
+    if(start < 0 || start > length) { Error { message: "text search start out of range" }.signal() }
+    needleLength: needle.size()
+    if(needleLength == 0) { ^start }
+    if(needleLength > length - start) { ^(0 - 1) }
+    source: Encoding.UTF8.encode(text)
+    sourceSize: source.size()
+    prepared: Encoding.UTF8.encode(needle)
+    preparedSize: prepared.size()
+    first: prepared[0]
+    last: sourceSize - preparedSize
+    scalar: -1
+    position: 0
     while(position <= last) {
-        if(matchesAt(text, needle, position)) { ^position }
+        octet: source[position]
+        // Continuation octets (128..191) never start a candidate.
+        if(octet < 128 || octet >= 192) {
+            scalar = scalar + 1
+            if(scalar >= start && octet == first) {
+                if(preparedSize == 1 || bytesMatchAt(source, sourceSize, prepared, preparedSize, position)) { ^scalar }
+            }
+        }
         position = position + 1
     }
     -1
@@ -123,8 +193,10 @@ indexOf: (text, needle, start) => {
 contains: (text, needle) => { indexOf(text, needle, 0) >= 0 }
 startsWith: (text, prefix) => { matchesAt(text, prefix, 0) }
 endsWith: (text, suffix) => {
-    if(suffix.size() > text.size()) { ^false }
-    matchesAt(text, suffix, text.size() - suffix.size())
+    textSize: text.size()
+    suffixSize: suffix.size()
+    if(suffixSize > textSize) { ^false }
+    matchesAt(text, suffix, textSize - suffixSize)
 }
 
 // Ordered comparison by Unicode scalar value (UTF-8 octet order): -1, 0, 1.
@@ -146,31 +218,39 @@ compare: (left, right) => {
 // fields.
 split: (text, delimiter) => {
     if(delimiter.size() == 0) { Error { message: "empty split delimiter" }.signal() }
+    source: Encoding.UTF8.encode(text)
+    sourceSize: source.size()
+    prepared: Encoding.UTF8.encode(delimiter)
+    preparedSize: prepared.size()
+    at: findBytes(source, sourceSize, prepared, preparedSize, 0)
+    if(at < 0) { ^Array(text) }
     fields: Acc.create()
     fieldStart: 0
-    position: 0
-    while(position <= text.size() - delimiter.size()) {
-        if(matchesAt(text, delimiter, position)) {
-            Acc.append(fields, slice(text, fieldStart, position))
-            position = position + delimiter.size()
-            fieldStart = position
-        } else {
-            position = position + 1
-        }
+    while(at >= 0) {
+        Acc.append(fields, rangeText(source, fieldStart, at))
+        fieldStart = at + preparedSize
+        at = findBytes(source, sourceSize, prepared, preparedSize, fieldStart)
     }
-    Acc.append(fields, slice(text, fieldStart, text.size()))
+    Acc.append(fields, rangeText(source, fieldStart, sourceSize))
     Acc.finish(fields)
 }
 
+// One aggregate String concatenation; no UTF-8 round trip.
 join: (values, separator) => {
-    target: builder()
-    first: true
-    values.each((value) => {
-        if(!first) { appendText(target, separator) }
-        appendText(target, value)
-        first = false
-    })
-    build(target)
+    count: values.size()
+    if(count == 0) { ^"" }
+    if(count == 1) { ^"".concat(values[0]) }
+    if(!String.recognizes(separator)) { Error().signal() }
+    if(separator.size() == 0) { ^"".concat(...values) }
+    parts: Acc.create()
+    Acc.append(parts, values[0])
+    index: 1
+    while(index < count) {
+        Acc.append(parts, separator)
+        Acc.append(parts, values[index])
+        index = index + 1
+    }
+    "".concat(...Acc.finish(parts))
 }
 
 // ---------------------------------------------------------------------------
@@ -178,38 +258,58 @@ join: (values, separator) => {
 
 isAsciiSpace: (scalar) => { scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" }
 
+// Space, tab, LF and CR are single ASCII octets, never part of another
+// scalar's encoding.
+isAsciiSpaceOctet: (octet) => { octet == 32 || octet == 9 || octet == 10 || octet == 13 }
+
 trimAscii: (text) => {
+    bytes: Encoding.UTF8.encode(text)
+    size: bytes.size()
     start: 0
-    end: text.size()
-    while(start < end && isAsciiSpace(text[start])) { start = start + 1 }
-    while(end > start && isAsciiSpace(text[end - 1])) { end = end - 1 }
-    slice(text, start, end)
+    while(start < size && isAsciiSpaceOctet(bytes[start])) { start = start + 1 }
+    if(start == size) { ^"" }
+    end: size
+    while(end > start && isAsciiSpaceOctet(bytes[end - 1])) { end = end - 1 }
+    if(start == 0 && end == size) { ^text }
+    rangeText(bytes, start, end)
 }
 
 // ASCII A-Z to a-z; every other scalar unchanged. Only for ASCII
 // case-insensitive protocol domains; this is not Unicode lowercasing.
 lowerAscii: (text) => {
-    target: builder()
-    Encoding.UTF8.encode(text).each((octet) => {
-        if(octet >= 65 && octet <= 90) { target.add(octet + 32) } else { target.add(octet) }
-    })
-    build(target)
+    bytes: Encoding.UTF8.encode(text)
+    size: bytes.size()
+    index: 0
+    while(index < size && (bytes[index] < 65 || bytes[index] > 90)) { index = index + 1 }
+    if(index == size) { ^text }
+    while(index < size) {
+        octet: bytes[index]
+        if(octet >= 65 && octet <= 90) { bytes[index] = octet + 32 }
+        index = index + 1
+    }
+    decodeExact(bytes)
 }
 
 // Ordered, non-overlapping exact replacement.
 replaceAll: (text, needle, replacement) => {
     if(needle.size() == 0) { Error { message: "empty replacement needle" }.signal() }
+    source: Encoding.UTF8.encode(text)
+    sourceSize: source.size()
+    prepared: Encoding.UTF8.encode(needle)
+    preparedSize: prepared.size()
+    at: findBytes(source, sourceSize, prepared, preparedSize, 0)
+    if(at < 0) { ^text }
     target: builder()
-    position: 0
-    while(position < text.size()) {
-        if(matchesAt(text, needle, position)) {
-            appendText(target, replacement)
-            position = position + needle.size()
-        } else {
-            appendText(target, text[position])
-            position = position + 1
-        }
+    substitute: Encoding.UTF8.encode(replacement)
+    substituteSize: substitute.size()
+    copied: 0
+    while(at >= 0) {
+        appendRange(target, source, copied, at)
+        appendRange(target, substitute, 0, substituteSize)
+        copied = at + preparedSize
+        at = findBytes(source, sourceSize, prepared, preparedSize, copied)
     }
+    appendRange(target, source, copied, sourceSize)
     build(target)
 }
 
@@ -266,10 +366,14 @@ parseUnsignedDecimal: (text, maximum) => {
 
 hexadecimal: (bytes) => {
     target: builder()
-    bytes.each((octet) => {
-        appendText(target, hexDigits[octet.div(16)])
-        appendText(target, hexDigits[octet.mod(16)])
-    })
+    size: bytes.size()
+    index: 0
+    while(index < size) {
+        octet: bytes[index]
+        target.add(hexOctets[octet >> 4])
+        target.add(hexOctets[octet & 15])
+        index = index + 1
+    }
     build(target)
 }
 

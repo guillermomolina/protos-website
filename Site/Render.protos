@@ -11,6 +11,10 @@ Config: import("./Config.protos")
 Text: import("./Text.protos")
 Acc: import("./ArrayAccumulator.protos")
 
+// Uppercase hexadecimal digits as ASCII octets, indexed by nibble.
+upperHexOctets: Encoding.UTF8.encode("0123456789ABCDEF")
+upperHexOctets.freeze()
+
 utf8Size: (text) => { Encoding.UTF8.encode(text).size() }
 
 failed: () => {
@@ -128,7 +132,6 @@ breadcrumbs: (items) => {
 headingHref: (id) => {
     target: Text.builder()
     target.add(35)
-    digits: "0123456789ABCDEF"
 
     for(octet in Encoding.UTF8.encode(id)) {
         unreserved: (
@@ -143,8 +146,8 @@ headingHref: (id) => {
             target.add(octet)
         } else {
             target.add(37)
-            Text.appendText(target, digits[octet.div(16)])
-            Text.appendText(target, digits[octet.mod(16)])
+            target.add(upperHexOctets[octet >> 4])
+            target.add(upperHexOctets[octet & 15])
         }
     }
 
@@ -152,12 +155,15 @@ headingHref: (id) => {
 }
 
 toc: (headings) => {
-    selected: Arrays.filter(headings, (heading) => { heading.level == 2 || heading.level == 3 })
-    if(selected.size() == 0) { ^Html.fragment() }
-    items: Arrays.map(selected, (heading) => {
-        Html.element("li", %{ "class": "toc-level-" + Text.decimal(heading.level) },
-            Html.a(%{ "href": headingHref(heading.id) }, heading.text))
+    selected: Acc.create()
+    headings.each((heading) => {
+        if(heading.level == 2 || heading.level == 3) {
+            Acc.append(selected, Html.element("li", %{ "class": "toc-level-" + Text.decimal(heading.level) },
+                Html.a(%{ "href": headingHref(heading.id) }, heading.text)))
+        }
     })
+    if(Acc.size(selected) == 0) { ^Html.fragment() }
+    items: Acc.finish(selected)
     Html.element("nav", %{
         "class": "toc"
         "aria-labelledby": "toc-title"

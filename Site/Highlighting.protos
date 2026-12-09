@@ -11,7 +11,6 @@ Html: import("std:html")
 Arrays: import("std:collections/array")
 Config: import("./Config.protos")
 Text: import("./Text.protos")
-Acc: import("./ArrayAccumulator.protos")
 
 roleClasses: %{
     "plain": "hl-plain"
@@ -70,22 +69,25 @@ runs: (source, budget) => {
 }
 
 // Html node: <pre class="code-block"><code class="language-x">...</code></pre>.
+codeElement: (language, ...children) => {
+    if(language == null) { ^Html.element("code", ...children) }
+    Html.element("code", %{ "class": "language-" + language }, ...children)
+}
+
 codeBlock: (source, language, budget, presentText) => {
-    codeAttributes: if(language == null) { Map() } else { %{ "class": "language-" + language } }
     if(language != "protos") {
-        ^Html.element("pre", %{ "class": "code-block" }, Html.element("code", codeAttributes, presentText(source)))
+        ^Html.element("pre", %{ "class": "code-block" }, codeElement(language, presentText(source)))
     }
     highlighted: runs(source, budget)
     if(!highlighted.colored) {
         ^Html.element("pre", %{
             "class": "code-block"
             "data-highlight": "uncolored"
-        }, Html.element("code", codeAttributes, presentText(source)))
+        }, codeElement(language, presentText(source)))
     }
-    spans: Acc.create()
-    highlighted.runs.each((run) => {
+    spans: Arrays.map(highlighted.runs, (run) => {
         cssClass: roleClasses.atIfAbsent(run.role, () => { "hl-plain" })
-        Acc.append(spans, Html.element("span", %{ "class": cssClass }, presentText(run.text)))
+        Html.element("span", %{ "class": cssClass }, presentText(run.text))
     })
-    Html.element("pre", %{ "class": "code-block highlighted" }, Html.element("code", codeAttributes, ...Acc.finish(spans)))
+    Html.element("pre", %{ "class": "code-block highlighted" }, codeElement(language, ...spans))
 }

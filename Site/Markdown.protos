@@ -11,7 +11,6 @@ URI: import("std:uri")
 Arrays: import("std:collections/array")
 Http: import("./Http.protos")
 Text: import("./Text.protos")
-Catalog: import("./Catalog.protos")
 Highlighting: import("./Highlighting.protos")
 Acc: import("./ArrayAccumulator.protos")
 
@@ -26,9 +25,7 @@ nul: Text.decodeExact(Text.bytesFromArray(Array(0)))
 visibleNul: Text.decodeExact(Text.bytesFromArray(Array(226, 144, 128)))
 
 // NUL is shown as U+2400 SYMBOL FOR NULL; the admitted source keeps it.
-presentText: (text) => {
-    if(Text.contains(text, nul)) { Text.replaceAll(text, nul, visibleNul) } else { text }
-}
+presentText: (text) => { Text.replaceAll(text, nul, visibleNul) }
 
 // ---------------------------------------------------------------------------
 // Heading identities
@@ -40,15 +37,20 @@ presentText: (text) => {
 // punctuation case is not established.
 
 slug: (text) => {
+    bytes: Encoding.UTF8.encode(text)
+    size: bytes.size()
     out: Text.builder()
-    text.each((scalar) => {
-        octet: Text.leadOctet(scalar)
-        if(octet >= 128) { Text.appendText(out, scalar) } else {
-            if(octet >= 65 && octet <= 90) { Text.appendText(out, Text.lowerAscii(scalar)) }
-            if((octet >= 97 && octet <= 122) || (octet >= 48 && octet <= 57) || octet == 95 || octet == 45) { Text.appendText(out, scalar) }
-            if(octet == 32) { Text.appendText(out, "-") }
+    index: 0
+    while(index < size) {
+        octet: bytes[index]
+        // Every octet of a non-ASCII scalar is >= 128: copied unchanged.
+        if(octet >= 128) { out.add(octet) } else {
+            if(octet >= 65 && octet <= 90) { out.add(octet + 32) }
+            if((octet >= 97 && octet <= 122) || (octet >= 48 && octet <= 57) || octet == 95 || octet == 45) { out.add(octet) }
+            if(octet == 32) { out.add(45) }
         }
-    })
+        index = index + 1
+    }
     Text.build(out)
 }
 
@@ -97,29 +99,44 @@ plainText: (node) => {
 // ---------------------------------------------------------------------------
 // Link destinations. Answers an admitted href or null (inert children).
 
+octetSet: (values) => {
+    set: Map()
+    values.each((value) => { set[value] = true })
+    set.freeze()
+    set
+}
+
+forbiddenDestinationOctets: octetSet(Array(92, 34, 39, 60, 62, 96, 123, 125, 124, 94))
+forbiddenFragmentOctets: octetSet(Array(92, 34, 39, 60, 62, 35, 37, 63, 96))
+
+// Printable ASCII 33..126 excluding the prepared forbidden octets.
+printableAsciiWithout: (text, forbidden) => {
+    bytes: Encoding.UTF8.encode(text)
+    size: bytes.size()
+    index: 0
+    while(index < size) {
+        octet: bytes[index]
+        if(octet < 33 || octet > 126 || forbidden.containsKey(octet)) { ^false }
+        index = index + 1
+    }
+    true
+}
+
 safeAscii: (text) => {
-    text.size() <= 2048 && Http.isPrintableAsciiWithout(text, Array(92, 34, 39, 60, 62, 96, 123, 125, 124, 94))
+    text.size() <= 2048 && printableAsciiWithout(text, forbiddenDestinationOctets)
 }
 
 validFragment: (fragment) => {
-    fragment.size() <= 256 && Http.isPrintableAsciiWithout(fragment, Array(92, 34, 39, 60, 62, 35, 37, 63, 96))
-}
-
-// Scheme present when a ':' occurs before any '/', '?' or '#'.
-hasScheme: (raw) => {
-    colon: Text.indexOf(raw, ":", 0)
-    if(colon < 0) { ^false }
-    boundary: raw.size()
-    Array("/", "?", "#").each((mark) => {
-        at: Text.indexOf(raw, mark, 0)
-        if(at >= 0 && at < boundary) { boundary = at }
-    })
-    colon < boundary
+    fragment.size() <= 256 && printableAsciiWithout(fragment, forbiddenFragmentOctets)
 }
 
 // True when a relative path climbs above the repository root.
 escapesRoot: (basePath, relativePath) => {
-    depth: Text.split(basePath, "/").size() - 1
+    climbsAbove(Text.split(basePath, "/").size() - 1, relativePath)
+}
+
+climbsAbove: (baseDepth, relativePath) => {
+    depth: baseDepth
     if(Text.startsWith(relativePath, "/")) { depth = 0 }
     escaped: false
     Text.split(relativePath, "/").each((segment) => {
@@ -133,8 +150,63 @@ escapesRoot: (basePath, relativePath) => {
     escaped
 }
 
-destination: (raw, ctx) => {
-    if(raw == null || raw.size() == 0 || !safeAscii(raw)) { ^null }
+// Private per-projection resolution state. It is valid only for the fixed
+// path, catalog, revision and site policy of one projection and is never
+// retained, stored in the context or sent to another Actor.
+makeResolution: () => {
+    {
+        base: null
+        baseParsed: false
+        depth: null
+        paths: null
+        results: null
+    }
+}
+
+resolutionBase: (state, ctx) => {
+    if(!state.baseParsed) {
+        state.base = Error.handle(() => { URI.parse(repositoryBase + ctx.path) }, (error) => { null })
+        state.baseParsed = true
+    }
+    state.base
+}
+
+resolutionDepth: (state, ctx) => {
+    if(state.depth == null) { state.depth = Text.split(ctx.path, "/").size() - 1 }
+    state.depth
+}
+
+// Catalog.entryFor admits a path only when exactly one entry has it.
+catalogContains: (state, ctx, path) => {
+    paths: state.paths
+    if(paths == null) {
+        paths = Map()
+        ctx.catalog.entries.each((entry) => {
+            paths[entry.path] = !paths.containsKey(entry.path)
+        })
+        state.paths = paths
+    }
+    paths.atIfAbsent(path, () => { false })
+}
+
+destination: (raw, ctx) => { resolveDestination(raw, ctx, makeResolution()) }
+
+// Exact raw destination -> admitted href or null, reused within one projection.
+resolveDestination: (raw, ctx, state) => {
+    if(raw == null) { ^null }
+    results: state.results
+    if(results == null) {
+        results = Map()
+        state.results = results
+    }
+    if(results.containsKey(raw)) { ^results[raw] }
+    href: admitDestination(raw, ctx, state)
+    results[raw] = href
+    href
+}
+
+admitDestination: (raw, ctx, state) => {
+    if(raw.size() == 0 || !safeAscii(raw)) { ^null }
     if(ctx.site && Text.startsWith(raw, "/") && !Text.startsWith(raw, "//")) { ^raw }
     if(Text.startsWith(raw, "#")) {
         if(raw.size() < 2 || !validFragment(Text.slice(raw, 1, raw.size()))) { ^null }
@@ -142,7 +214,7 @@ destination: (raw, ctx) => {
     }
     parsed: Error.handle(() => { URI.parse(raw) }, (error) => { null })
     if(parsed == null) { ^null }
-    if(hasScheme(raw)) {
+    if(parsed.scheme != null) {
         lower: Text.lowerAscii(raw)
         if(!Text.startsWith(lower, "https://") && !Text.startsWith(lower, "http://")) { ^null }
         authorityStart: Text.indexOf(raw, "//", 0) + 2
@@ -158,17 +230,33 @@ destination: (raw, ctx) => {
     pathPart: if(hashAt < 0) { raw } else { Text.slice(raw, 0, hashAt) }
     fragment: if(hashAt < 0) { "" } else { Text.slice(raw, hashAt, raw.size()) }
     if(fragment.size() > 0 && (fragment.size() < 2 || !validFragment(Text.slice(fragment, 1, fragment.size())))) { ^null }
-    if(pathPart.size() == 0 || escapesRoot(ctx.path, pathPart)) { ^null }
-    resolved: Error.handle(() => {
-        URI.format(URI.resolve(URI.parse(repositoryBase + ctx.path), URI.parse(pathPart)))
-    }, (error) => { null })
-    if(resolved == null || !Text.startsWith(resolved, repositoryBase)) { ^null }
-    target: Text.slice(resolved, repositoryBase.size(), resolved.size())
+    if(pathPart.size() == 0 || climbsAbove(resolutionDepth(state, ctx), pathPart)) { ^null }
+    // The fragment-free reference is exactly the parse of pathPart.
+    reference: if(hashAt < 0) { parsed } else {
+        {
+            scheme: parsed.scheme
+            userInfo: parsed.userInfo
+            host: parsed.host
+            port: parsed.port
+            path: parsed.path
+            query: parsed.query
+            fragment: null
+        }
+    }
+    base: resolutionBase(state, ctx)
+    if(base == null) { ^null }
+    resolved: Error.handle(() => { URI.resolve(base, reference) }, (error) => { null })
+    if(resolved == null) { ^null }
+    // Equivalent to the formatted "https://repository.invalid/" prefix.
+    if(resolved.scheme != "https" || resolved.host != "repository.invalid" || resolved.userInfo != null || resolved.port != null || resolved.query != null || resolved.fragment != null) { ^null }
+    path: resolved.path
+    if(path == null || !Text.startsWith(path, "/")) { ^null }
+    target: Text.slice(path, 1, path.size())
     if(target.size() == 0) { ^null }
     valid: true
     Text.split(target, "/").each((segment) => { if(!Http.isSegment(segment)) { valid = false } })
     if(!valid) { ^null }
-    if(Catalog.entryFor(ctx.catalog, target) != null) { ^"/docs/document/" + target + fragment }
+    if(catalogContains(state, ctx, target)) { ^"/docs/document/" + target + fragment }
     github + "/blob/" + ctx.revision + "/" + target + fragment
 }
 
@@ -194,47 +282,45 @@ alignment: (alignments, column) => {
     if(value == "left" || value == "center" || value == "right") { value } else { null }
 }
 
-projectChildren: (node, ctx, tight) => {
+projectChildren: (node, ctx, tight, state) => {
     if(node.children == null) { ^Array() }
-    Arrays.map(node.children, (child) => { project(child, ctx, tight) })
+    Arrays.map(node.children, (child) => { projectNode(child, ctx, tight, state) })
 }
 
-projectRow: (row, ctx, alignments, header) => {
-    cells: Acc.create()
+projectRow: (row, ctx, alignments, header, state) => {
+    tag: if(header) { "th" } else { "td" }
     column: 0
-    row.children.each((cell) => {
+    cells: Arrays.map(row.children, (cell) => {
         align: alignment(alignments, column)
-        attributes: if(align == null) { Map() } else { %{ "align": align } }
-        tag: if(header) { "th" } else { "td" }
-        Acc.append(cells, Html.element(tag, attributes, ...projectChildren(cell, ctx, false)))
         column = column + 1
+        children: projectChildren(cell, ctx, false, state)
+        if(align == null) { Html.element(tag, ...children) } else { Html.element(tag, %{ "align": align }, ...children) }
     })
-    Html.element("tr", ...Acc.finish(cells))
+    Html.element("tr", ...cells)
 }
 
-projectTable: (node, ctx) => {
-    head: Acc.create()
-    body: Acc.create()
-    index: 0
-    node.children.each((row) => {
-        if(index == 0) { Acc.append(head, projectRow(row, ctx, node.alignments, true)) } else { Acc.append(body, projectRow(row, ctx, node.alignments, false)) }
-        index = index + 1
-    })
-    rows: Acc.finish(body)
-    table: if(rows.size() > 0) {
-        Html.element("table", Html.element("thead", ...Acc.finish(head)), Html.element("tbody", ...rows))
+projectTable: (node, ctx, state) => {
+    rows: node.children
+    count: rows.size()
+    head: if(count == 0) { Html.element("thead") } else { Html.element("thead", projectRow(rows[0], ctx, node.alignments, true, state)) }
+    table: if(count > 1) {
+        body: Arrays.map(Arrays.slice(rows, 1, count), (row) => { projectRow(row, ctx, node.alignments, false, state) })
+        Html.element("table", head, Html.element("tbody", ...body))
     } else {
-        Html.element("table", Html.element("thead", ...Acc.finish(head)))
+        Html.element("table", head)
     }
     Html.element("div", %{ "class": "table-scroll" }, table)
 }
 
-project: (node, ctx, tight) => {
+// Public entry point: one private resolution state per projection.
+project: (node, ctx, tight) => { projectNode(node, ctx, tight, makeResolution()) }
+
+projectNode: (node, ctx, tight, state) => {
     kind: node.kind
-    if(kind == "document") { ^Html.fragment(...projectChildren(node, ctx, false)) }
+    if(kind == "document") { ^Html.fragment(...projectChildren(node, ctx, false, state)) }
     if(kind == "paragraph") {
-        if(tight) { ^Html.fragment(...projectChildren(node, ctx, false)) }
-        ^Html.element("p", ...projectChildren(node, ctx, false))
+        if(tight) { ^Html.fragment(...projectChildren(node, ctx, false, state)) }
+        ^Html.element("p", ...projectChildren(node, ctx, false, state))
     }
     if(kind == "heading") {
         level: if(node.level >= 1 && node.level <= 6) { node.level } else { 6 }
@@ -245,12 +331,12 @@ project: (node, ctx, tight) => {
             id: id
             text: text
         })
-        ^Html.element("h" + Text.decimal(level), %{ "id": id }, ...projectChildren(node, ctx, false))
+        ^Html.element("h" + Text.decimal(level), %{ "id": id }, ...projectChildren(node, ctx, false, state))
     }
     if(kind == "thematicBreak") { ^Html.element("hr") }
-    if(kind == "blockquote") { ^Html.element("blockquote", ...projectChildren(node, ctx, false)) }
+    if(kind == "blockquote") { ^Html.element("blockquote", ...projectChildren(node, ctx, false, state)) }
     if(kind == "list") {
-        items: projectChildren(node, ctx, node.tight)
+        items: projectChildren(node, ctx, node.tight, state)
         if(node.ordered) {
             if(node.start != null && node.start != 1) {
                 ^Html.element("ol", %{ "start": Text.decimal(node.start) }, ...items)
@@ -260,7 +346,7 @@ project: (node, ctx, tight) => {
         ^Html.element("ul", ...items)
     }
     if(kind == "listItem") {
-        children: projectChildren(node, ctx, tight)
+        children: projectChildren(node, ctx, tight, state)
         if(node.task != null) {
             box: Html.element("input", %{
                 "type": "checkbox"
@@ -273,18 +359,20 @@ project: (node, ctx, tight) => {
     }
     if(kind == "codeBlock") {
         info: if(node.info == null) { "" } else { Text.trimAscii(node.info) }
-        language: if(info.size() == 0) { null } else { Text.lowerAscii(Text.split(info, " ")[0]) }
+        space: Text.indexOf(info, " ", 0)
+        word: if(space < 0) { info } else { Text.slice(info, 0, space) }
+        language: if(info.size() == 0) { null } else { Text.lowerAscii(word) }
         if(language != null && !Http.isSegment(language)) { language = null }
         ^Highlighting.codeBlock(node.value, language, ctx.budget, presentText)
     }
     if(kind == "htmlBlock") { ^Html.element("pre", %{ "class": "inert-html" }, presentText(node.value)) }
     if(kind == "text") { ^presentText(node.value) }
-    if(kind == "emphasis") { ^Html.element("em", ...projectChildren(node, ctx, false)) }
-    if(kind == "strong") { ^Html.element("strong", ...projectChildren(node, ctx, false)) }
+    if(kind == "emphasis") { ^Html.element("em", ...projectChildren(node, ctx, false, state)) }
+    if(kind == "strong") { ^Html.element("strong", ...projectChildren(node, ctx, false, state)) }
     if(kind == "codeSpan") { ^Html.element("code", presentText(node.value)) }
     if(kind == "link") {
-        href: destination(node.destination, ctx)
-        children: projectChildren(node, ctx, false)
+        href: resolveDestination(node.destination, ctx, state)
+        children: projectChildren(node, ctx, false, state)
         if(href == null) { ^Html.fragment(...children) }
         ^Html.a(%{ "href": href }, ...children)
     }
@@ -292,10 +380,10 @@ project: (node, ctx, tight) => {
     if(kind == "softBreak") { ^"\n" }
     if(kind == "hardBreak") { ^Html.element("br") }
     if(kind == "htmlInline") { ^presentText(node.value) }
-    if(kind == "strikethrough") { ^Html.element("del", ...projectChildren(node, ctx, false)) }
-    if(kind == "table") { ^projectTable(node, ctx) }
-    if(kind == "tableRow") { ^projectRow(node, ctx, null, false) }
-    if(kind == "tableCell") { ^Html.element("td", ...projectChildren(node, ctx, false)) }
+    if(kind == "strikethrough") { ^Html.element("del", ...projectChildren(node, ctx, false, state)) }
+    if(kind == "table") { ^projectTable(node, ctx, state) }
+    if(kind == "tableRow") { ^projectRow(node, ctx, null, false, state) }
+    if(kind == "tableCell") { ^Html.element("td", ...projectChildren(node, ctx, false, state)) }
     // Outside the admitted profile: keep text inert.
     presentText(plainText(node))
 }

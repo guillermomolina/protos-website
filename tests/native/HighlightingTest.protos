@@ -1,6 +1,7 @@
 // Native highlighting contract tests (std:source/highlight)
 
 Arrays: import("std:collections/array")
+Html: import("std:html")
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
 Support: import("./Support.protos")
@@ -72,6 +73,51 @@ tests: [
     Test("oversized blocks remain visible and uncolored", () => {
         // Node produced.
         Assertions.require(Highlighting.codeBlock(Support.repeat("x", 40000), "protos", Highlighting.makeBudget(), (t) => { t }) != null)
+    }),
+    Test("mixed Unicode reconstruction, run order and classes", () => {
+        bom: Support.decode(Array(239, 187, 191))
+        emoji: Support.decode(Array(240, 159, 152, 128))
+        source: "// é漢 " + emoji + "\nname: \"" + bom + "x" + emoji + "\" + 1\r\n"
+        result: Highlighting.runs(source, Highlighting.makeBudget())
+        // Colored.
+        Assertions.require(result.colored)
+        // Exact reconstruction.
+        Assertions.require(joined(result.runs) == source)
+        rendered: Html.render(Highlighting.codeBlock(source, "protos", Highlighting.makeBudget(), (t) => { t }))
+        expected: Text.join(Arrays.map(result.runs, (run) => {
+            Html.render(Html.element("span", %{ "class": Highlighting.roleClasses.atIfAbsent(run.role, () => { "hl-plain" }) }, run.text))
+        }), "")
+        // Spans in run order with their role classes.
+        Assertions.require(rendered == "<pre class=\"code-block highlighted\"><code class=\"language-protos\">" + expected + "</code></pre>")
+        // First run is the comment.
+        Assertions.require(result.runs[0].role == "comment")
+        null
+    }),
+    Test("empty and uncolored code blocks", () => {
+        same: (t) => { t }
+        // Empty highlighted source.
+        Assertions.require(Html.render(Highlighting.codeBlock("", "protos", Highlighting.makeBudget(), same)) == "<pre class=\"code-block highlighted\"><code class=\"language-protos\"></code></pre>")
+        // Uncolored with a language class.
+        Assertions.require(Html.render(Highlighting.codeBlock("a<b", "rust", Highlighting.makeBudget(), same)) == "<pre class=\"code-block\"><code class=\"language-rust\">a&lt;b</code></pre>")
+        // Uncolored without a language.
+        Assertions.require(Html.render(Highlighting.codeBlock("x", null, Highlighting.makeBudget(), same)) == "<pre class=\"code-block\"><code>x</code></pre>")
+        // Budget fallback keeps the language class.
+        budget: Highlighting.makeBudget()
+        index: 0
+        while(index < Config.highlighting.maxBlocksPerDocument) {
+            Highlighting.runs("x", budget)
+            index = index + 1
+        }
+        Assertions.require(Html.render(Highlighting.codeBlock("x", "protos", budget, same)) == "<pre class=\"code-block\" data-highlight=\"uncolored\"><code class=\"language-protos\">x</code></pre>")
+        // Non-Protos blocks consume no candidate slot.
+        fresh: Highlighting.makeBudget()
+        Highlighting.codeBlock("x", "rust", fresh, same)
+        Assertions.require(fresh.candidates == 0 && fresh.units == 0)
+        // Colored blocks consume UTF-16 units.
+        emoji: Support.decode(Array(240, 159, 152, 128))
+        Highlighting.codeBlock(emoji, "protos", fresh, same)
+        Assertions.require(fresh.candidates == 1 && fresh.units == 2)
+        null
     })
 ]
 

@@ -266,6 +266,251 @@ tests: [
         Assertions.require(values[0] == 3)
         // Append copy.
         Assertions.require(Arrays.append(values, 4).size() == 4)
+    }),
+    Test("accumulator: chunk boundaries and insertion order", () => {
+        Array(0, 1, 2, 63, 64, 65, 127, 128, 129, 191, 192, 193, 1000, 4097).each((count) => {
+            values: accumulate(count)
+            // Exact size: <count>.
+            Assertions.require(values.size() == count)
+            index: 0
+            while(index < count) {
+                // Element order across chunks.
+                Assertions.require(values[index] == index)
+                index = index + 1
+            }
+        })
+        acc: Acc.create()
+        Acc.append(acc, 1)
+        // Size tracks appends.
+        Assertions.require(Acc.size(acc) == 1)
+        // Append answers null.
+        Assertions.require(Acc.append(acc, 2) == null)
+        // Size after second append.
+        Assertions.require(Acc.size(acc) == 2)
+        null
+    }),
+    Test("accumulator: independent snapshots, nulls and identities", () => {
+        acc: Acc.create()
+        index: 0
+        while(index < 70) {
+            Acc.append(acc, index)
+            index = index + 1
+        }
+        first: Acc.finish(acc)
+        second: Acc.finish(acc)
+        second[0] = "changed"
+        second[65] = "changed"
+        // Repeated finish answers independent Arrays.
+        Assertions.require(first[0] == 0 && first[65] == 65)
+        third: Acc.finish(acc)
+        // Result mutation does not reach the accumulator.
+        Assertions.require(third[0] == 0 && third[65] == 65)
+        Acc.append(acc, 70)
+        // Earlier snapshot unchanged by later appends.
+        Assertions.require(first.size() == 70 && third.size() == 70)
+        // Later snapshot.
+        Assertions.require(Acc.finish(acc).size() == 71 && Acc.finish(acc)[70] == 70)
+
+        record: {
+            value: 1
+        }
+        mixed: Acc.create()
+        index = 0
+        while(index < 130) {
+            Acc.append(mixed, if(index.mod(2) == 0) { null } else { record })
+            index = index + 1
+        }
+        out: Acc.finish(mixed)
+        // Null elements preserved.
+        Assertions.require(out[0] == null && out[64] == null && out[128] == null)
+        record.value = 9
+        // Repeated object identity preserved.
+        Assertions.require(out[1].value == 9 && out[63].value == 9 && out[129].value == 9)
+        record.value = 10
+        // Caller-owned element not frozen.
+        Assertions.require(out[127].value == 10)
+
+        single: Acc.create()
+        Acc.append(single, null)
+        singleton: Acc.finish(single)
+        // Null singleton.
+        Assertions.require(singleton.size() == 1 && singleton[0] == null)
+        singleton[0] = 1
+        // Singleton snapshots are fresh.
+        Assertions.require(Acc.finish(single)[0] == null)
+        null
+    }),
+    Test("text: UTF-8 search with scalar offsets", () => {
+        source: emoji + "a" + emoji + "bé" + emoji + "ab"
+        // Supplementary before the match.
+        Assertions.require(Text.indexOf(source, "a", 0) == 1)
+        // Nonzero scalar start skips an earlier match.
+        Assertions.require(Text.indexOf(source, "a", 2) == 6)
+        // Match containing a supplementary scalar.
+        Assertions.require(Text.indexOf(source, emoji + "b", 0) == 2)
+        // Multiscalar non-ASCII needle.
+        Assertions.require(Text.indexOf(source, "é" + emoji, 0) == 4)
+        // Supplementary needle from an offset.
+        Assertions.require(Text.indexOf(source, emoji, 1) == 2)
+        Assertions.require(Text.indexOf(source, emoji, 3) == 5)
+        // Absent multiscalar needle.
+        Assertions.require(Text.indexOf(source, "ba", 0) == (0 - 1))
+        // Needle longer than the remaining source.
+        Assertions.require(Text.indexOf(source, "ab", 7) == (0 - 1))
+        // Match at the last position.
+        Assertions.require(Text.indexOf(source, "b", 7) == 7)
+        // Empty needle at the end bound.
+        Assertions.require(Text.indexOf(source, "", source.size()) == source.size())
+        // Invalid start bounds.
+        Assertions.signals(Error, () => { Text.indexOf(source, "a", 0 - 1) })
+        Assertions.signals(Error, () => { Text.indexOf(source, "a", source.size() + 1) })
+        Assertions.signals(Error, () => { Text.indexOf("", "", 1) })
+        // Repeated-prefix candidates.
+        Assertions.require(Text.indexOf("aaab", "aab", 0) == 1)
+        Assertions.require(Text.indexOf("abababc", "ababc", 0) == 2)
+        // Overlapping candidate spellings.
+        Assertions.require(Text.indexOf("aaaa", "aa", 1) == 1)
+        // Contains delegates to indexOf.
+        Assertions.require(Text.contains(source, "é") && !Text.contains(source, "z"))
+        // No normalization: precomposed and combining spellings differ.
+        Assertions.require(!Text.contains("é", "e"))
+
+        // Large search over ASCII and Unicode.
+        large: Text.repeat("abc" + "漢", 5000) + emoji + "needle" + "漢"
+        Assertions.require(Text.indexOf(large, emoji + "needle", 0) == 20000)
+        Assertions.require(Text.indexOf(large, "needle", 19999) == 20001)
+        Assertions.require(Text.indexOf(large, "c漢a", 4) == 6)
+        Assertions.require(Text.indexOf(large, "needles", 0) == (0 - 1))
+
+        // Prefix and suffix comparisons.
+        Assertions.require(Text.startsWith(bom + "x", bom) && Text.endsWith("x" + emoji, emoji))
+        Assertions.require(Text.matchesAt(source, emoji + "b", 2) && !Text.matchesAt(source, "b", 0 - 1))
+        null
+    }),
+    Test("text: prepared split", () => {
+        empty: Text.split("", ",")
+        // Empty source gives one empty field.
+        Assertions.require(empty.size() == 1 && empty[0] == "")
+        none: Text.split("abc" + emoji, ",")
+        // No delimiter: the original String.
+        Assertions.require(none.size() == 1 && none[0] == "abc" + emoji)
+        fields: Text.split(",a,,b,", ",")
+        // Empty leading, interior and trailing fields.
+        Assertions.require(fields.size() == 5 && fields[0] == "" && fields[1] == "a" && fields[2] == "" && fields[3] == "b" && fields[4] == "")
+        multi: Text.split("a::b:::c", "::")
+        // Multiscalar non-overlapping delimiter.
+        Assertions.require(multi.size() == 3 && multi[0] == "a" && multi[1] == "b" && multi[2] == ":c")
+        unicode: Text.split("x" + emoji + "é" + emoji + "é" + "y", emoji + "é")
+        // Unicode delimiter.
+        Assertions.require(unicode.size() == 3 && unicode[0] == "x" && unicode[1] == "" && unicode[2] == "y")
+        crlf: Text.split("a\r\nb\rc\n\r\n", "\r\n")
+        // CRLF delimiter.
+        Assertions.require(crlf.size() == 3 && crlf[0] == "a" && crlf[1] == "b\rc\n" && crlf[2] == "")
+        boms: Text.split(bom + "a," + bom + bom + "b", ",")
+        // Leading BOM scalars preserved in fields.
+        Assertions.require(boms[0] == bom + "a" && boms[1] == bom + bom + "b" && boms[1].size() == 3)
+        null
+    }),
+    Test("text: prepared replacement", () => {
+        source: "ab" + emoji
+        // No match answers the original text.
+        Assertions.require(Text.replaceAll(source, "z", "y") == source)
+        // Non-overlapping, ascending.
+        Assertions.require(Text.replaceAll("aaaaa", "aa", "b") == "bba")
+        // Overlapping candidate spelling.
+        Assertions.require(Text.replaceAll("ababa", "aba", "x") == "xba")
+        // Empty replacement.
+        Assertions.require(Text.replaceAll("a-b-c-", "-", "") == "abc")
+        // Whole text replaced.
+        Assertions.require(Text.replaceAll("--", "--", "") == "")
+        nul: Support.decode(Array(0))
+        special: nul + bom + emoji
+        // Replacement containing NUL, BOM and supplementary scalars.
+        replaced: Text.replaceAll("x,y", ",", special)
+        Assertions.require(replaced == "x" + special + "y" && replaced.size() == 5)
+        // Leading BOM in the result preserved.
+        Assertions.require(Text.replaceAll("-a", "-", bom) == bom + "a")
+        // Unicode needle.
+        Assertions.require(Text.replaceAll("é" + emoji + "é", emoji, "漢") == "é漢é")
+        // Legitimate U+FFFD untouched.
+        Assertions.require(Text.replaceAll(replacementChar + nul, nul, "0") == replacementChar + "0")
+        null
+    }),
+    Test("text: ASCII lowering, trimming and joins", () => {
+        // Leading BOM and non-ASCII retained.
+        Assertions.require(Text.lowerAscii(bom + "ÀBC" + emoji + "Z") == bom + "Àbc" + emoji + "z")
+        // Unchanged text.
+        Assertions.require(Text.lowerAscii("abc" + bom) == "abc" + bom)
+        // Empty.
+        Assertions.require(Text.lowerAscii("") == "")
+        // Only space, tab, LF and CR are trimmed.
+        Assertions.require(Text.trimAscii(" \t\n\r") == "")
+        Assertions.require(Text.trimAscii("\u{c}x\u{b}") == "\u{c}x\u{b}")
+        Assertions.require(Text.trimAscii("\u{a0}x") == "\u{a0}x")
+        // BOM is not whitespace and survives trimming.
+        Assertions.require(Text.trimAscii("  " + bom + "x ") == bom + "x")
+        // Interior whitespace kept.
+        Assertions.require(Text.trimAscii("\ta b" + emoji + "\n") == "a b" + emoji)
+        // Unchanged.
+        Assertions.require(Text.trimAscii("x") == "x" && Text.trimAscii("") == "")
+
+        // Empty-separator aggregate join.
+        Assertions.require(Text.join(Array(), "") == "" && Text.join(Array(), ",") == "")
+        Assertions.require(Text.join(Array("a"), ",") == "a")
+        Assertions.signals(Error, () => {
+            Text.join(Array(1), "")
+        })
+        Assertions.signals(Error, () => {
+            Text.join(Array("a", "b"), Array())
+        })
+        Assertions.require(Text.join(Array("a", "", emoji, bom), "") == "a" + emoji + bom)
+        // Nonempty separator with empty fields.
+        Assertions.require(Text.join(Array("", "a", "", ""), ", ") == ", a, , ")
+        nul: Support.decode(Array(0))
+        // NUL, BOM and U+FFFD preserved.
+        joined: Text.join(Array(bom, nul, replacementChar), emoji)
+        Assertions.require(joined.size() == 5 && joined[0] == bom && joined[2] == nul && joined[4] == replacementChar)
+        // Large join.
+        many: accumulate(500)
+        Assertions.require(Text.join(Arrays.map(many, (value) => { "x" }), "-").size() == 999)
+        null
+    }),
+    Test("text: exact decoding and hexadecimal", () => {
+        // Multiple initial BOM scalars keep their count.
+        two: Text.decodeExact(Support.bytes(Array(239, 187, 191, 239, 187, 191, 120)))
+        Assertions.require(two == bom + bom + "x" && two.size() == 3)
+        // Only a BOM.
+        Assertions.require(Text.decodeExact(Support.bytes(Array(239, 187, 191))) == bom)
+        // Empty.
+        Assertions.require(Text.decodeExact(Support.bytes(Array())) == "")
+        // Malformed without BOM.
+        Assertions.require(Text.decodeExact(Support.bytes(Array(97, 192, 128))) == null)
+        // Malformed after a leading BOM.
+        Assertions.require(Text.decodeExact(Support.bytes(Array(239, 187, 191, 255))) == null)
+        // Truncated BOM is malformed.
+        Assertions.require(Text.decodeExact(Support.bytes(Array(239, 187))) == null)
+        input: Support.bytes(Array(1, 2))
+        Text.decodeExact(input)
+        // Input unchanged.
+        Assertions.require(input.size() == 2 && input[0] == 1)
+
+        all: Encoding.Latin1.encode("")
+        octet: 0
+        while(octet < 256) {
+            all.add(octet)
+            octet = octet + 1
+        }
+        hex: Text.hexadecimal(all)
+        // Reference digits for every octet value.
+        octet = 0
+        while(octet < 256) {
+            expected: Text.hexDigits[octet.div(16)] + Text.hexDigits[octet.mod(16)]
+            Assertions.require(Text.slice(hex, octet * 2, octet * 2 + 2) == expected)
+            octet = octet + 1
+        }
+        // Empty input.
+        Assertions.require(Text.hexadecimal(Encoding.Latin1.encode("")) == "")
+        null
     })
 ]
 

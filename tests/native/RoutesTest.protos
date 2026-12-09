@@ -19,6 +19,7 @@ F: import("./Fixtures.protos")
 Json: import("../../Site/Json.protos")
 D064: import("../../Site/D064.protos")
 Pages: import("../../Site/Pages.protos")
+Markdown: import("../../Site/Markdown.protos")
 Releases: import("../../Site/Releases.protos")
 Announcements: import("../../Site/Announcements.protos")
 ProjectStatus: import("../../Site/ProjectStatus.protos")
@@ -974,6 +975,120 @@ tests: [
         Assertions.require(
             changedTag == Http.etag(Text.sha256Hex(changed.body))
         )
+    }),
+    Test("representative canonical document renders exact stable bytes", () => {
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        path: "spec/PROTOS_LANGUAGE_SPEC.md"
+        emoji: Support.decode(Array(240, 159, 152, 128))
+        source: Text.join(Array(
+            "# Language Spec",
+            "",
+            "Año " + emoji + " see [self](PROTOS_LANGUAGE_SPEC.md#a-1) and [ex](../protos/examples/hello-world.protos).",
+            "",
+            "## Tables & Code",
+            "",
+            "| K | V |",
+            "|:--|--:|",
+            "| a | 1 |",
+            "",
+            "```Protos extra",
+            "value: \"é\" + 1",
+            "```",
+            "",
+            "### Año " + emoji,
+            "",
+            "[bad](javascript:x) [q](x.md?y)",
+            ""
+        ), "\n")
+        bytes: Support.utf8(source)
+        entry: Catalog.entryFor(catalog, path)
+        entry.size = bytes.size()
+        descriptor: Documents.select(catalog, path)
+        Assertions.require(descriptor.size == bytes.size())
+        normalized: Documents.normalize(descriptor, 200, bytes)
+        Assertions.require(normalized.ok)
+        document: normalized.document
+
+        dispatcherFor: () => {
+            worker: Routes.makeWorker(null)
+            worker.site = fixtureService().site()
+            worker.call = (operation, ...arguments) => {
+                if(operation == "asset") { ^null }
+                if(operation == "catalog") {
+                    ^{
+                        status: "ok"
+                        unchanged: false
+                        state: "fresh"
+                        snapshot: snapshot
+                        catalog: catalog
+                    }
+                }
+                if(operation == "document") {
+                    ^{
+                        status: "ok"
+                        document: document
+                    }
+                }
+                Error { message: "Unexpected document operation" }.signal()
+            }
+            Routes.makeDispatcher(worker)
+        }
+
+        url: "/docs/document/" + path
+        dispatch: dispatcherFor()
+        first: dispatch(requestFor(url))
+        // Rendered.
+        Assertions.require(first.status == 200)
+        page: Text.decodeExact(first.body)
+
+        // Exact article projection for the same path, revision and catalog.
+        ctx: Markdown.makeContext(path, catalog.revision, catalog)
+        rendered: Markdown.render(source, ctx)
+        article: Html.render(rendered.node)
+        Assertions.require(Text.contains(page, article))
+        // Exact link, table and highlighting structure.
+        Assertions.require(Text.contains(page, "<h1 id=\"language-spec\">Language Spec</h1>"))
+        Assertions.require(Text.contains(page, "<a href=\"/docs/document/spec/PROTOS_LANGUAGE_SPEC.md#a-1\">self</a>"))
+        Assertions.require(Text.contains(page, "<a href=\"/docs/document/protos/examples/hello-world.protos\">ex</a>"))
+        Assertions.require(Text.contains(page, "<p>bad q</p>"))
+        Assertions.require(Text.contains(page, "<h2 id=\"tables--code\">Tables &amp; Code</h2>"))
+        Assertions.require(Text.contains(page, "<thead><tr><th align=\"left\">K</th><th align=\"right\">V</th></tr></thead><tbody><tr><td align=\"left\">a</td><td align=\"right\">1</td></tr></tbody>"))
+        Assertions.require(Text.contains(page, "<pre class=\"code-block highlighted\"><code class=\"language-protos\">"))
+        // TOC fragments.
+        Assertions.require(Text.contains(page, Html.render(Render.toc(rendered.headings))))
+        Assertions.require(Text.contains(page, "href=\"#a%C3%B1o-%F0%9F%98%80\""))
+
+        tag: Http.headerValue(first.headers, "ETag")
+        // Content-derived validator.
+        Assertions.require(tag == Http.etag(Text.sha256Hex(first.body)))
+
+        // Repeated request: same bytes and validator.
+        second: dispatch(requestFor(url))
+        Assertions.require(second.status == 200)
+        Assertions.require(second.body.size() == first.body.size())
+        Assertions.require(Text.decodeExact(second.body) == page)
+        Assertions.require(Text.sha256Hex(second.body) == Text.sha256Hex(first.body))
+        Assertions.require(Http.headerValue(second.headers, "ETag") == tag)
+
+        // An independent worker renders identical bytes.
+        other: dispatcherFor()(requestFor(url))
+        Assertions.require(other.status == 200)
+        Assertions.require(other.body.size() == first.body.size())
+        Assertions.require(Text.decodeExact(other.body) == page)
+        Assertions.require(Text.sha256Hex(other.body) == Text.sha256Hex(first.body))
+        Assertions.require(Http.headerValue(other.headers, "ETag") == tag)
+
+        // Conditional request.
+        conditional: requestFor(url)
+        conditional.headers = Array(Http.header("If-None-Match", tag))
+        Assertions.require(dispatch(conditional).status == 304)
+        null
     }),
     Test("route registry", () => {
         // Changelog routes.

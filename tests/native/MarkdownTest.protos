@@ -49,6 +49,36 @@ headingIds: (source) => {
 
 Arrays: import("std:collections/array")
 
+entry: (path) => {
+    {
+        family: "guide"
+        path: path
+        relative: path
+        type: "blob"
+        blobSha: Support.repeat("d", 40)
+        size: 1
+    }
+}
+
+// Unsorted entries with one duplicated path.
+unsortedCatalog: {
+    revision: Support.repeat("e", 40)
+    treeSha: Support.repeat("b", 40)
+    entries: Array(entry("z.md"), entry("a.md"), entry("z.md"), entry("b/c.md"))
+}
+
+contextFor: (path, revision, source, site) => {
+    ctx: Markdown.makeContext(path, revision, source)
+    ctx.site = site
+    ctx
+}
+
+renderIn: (ctx, source) => {
+    Html.render(Markdown.render(source, ctx).node, limits: %{ "maxOutputBytes": 4194304 })
+}
+
+blob: (revision, path) => { "https://github.com/guillermomolina/protos/blob/" + revision + "/" + path }
+
 tests: [
     Test("headings, emphasis, tables and Protos fences", () => {
         out: html(lines("# Heading", "", "**Strong** and *emphasis*", "", "| A | B |", "| - | - |", "| 1 | 2 |", "", "```protos", "value: 1", "```"))
@@ -256,6 +286,230 @@ tests: [
         }
         // Complete page limit enforced.
         Assertions.require(!Render.page(shell, huge).ok)
+    }),
+    Test("slugs: ASCII punctuation, case and Unicode", () => {
+        ids: headingIds(lines(
+            "## Hello, World! (v2.0)",
+            "## A_B-C  d",
+            "## ÀBC 漢 \u{1f600}",
+            "## Tab\u{2603}Mixed"))
+        // ASCII punctuation dropped, uppercase lowered, spaces kept as '-'.
+        Assertions.require(ids[0] == "hello-world-v20")
+        // Underscore, hyphen and repeated spaces.
+        Assertions.require(ids[1] == "a_b-c--d")
+        // BMP and supplementary scalars preserved; no Unicode folding.
+        Assertions.require(ids[2] == "Àbc-漢-\u{1f600}")
+        // Non-ASCII symbol kept between ASCII letters.
+        Assertions.require(ids[3] == "tab\u{2603}mixed")
+        null
+    }),
+    Test("slugs: generated and explicit suffix collisions", () => {
+        ids: headingIds(lines("## a", "## a", "## a-1", "## a", "## !!!", "## Section", "## ???", "## section-1"))
+        // First occurrence.
+        Assertions.require(ids[0] == "a")
+        // Generated suffix.
+        Assertions.require(ids[1] == "a-1")
+        // Explicit spelling colliding with a generated suffix.
+        Assertions.require(ids[2] == "a-1-1")
+        // Generator continues past taken suffixes.
+        Assertions.require(ids[3] == "a-2")
+        // Empty-slug fallback.
+        Assertions.require(ids[4] == "section")
+        // Explicit section heading collides with the fallback.
+        Assertions.require(ids[5] == "section-1")
+        // Fallback continues.
+        Assertions.require(ids[6] == "section-2")
+        // Explicit spelling of an already generated identity.
+        Assertions.require(ids[7] == "section-1-1")
+        null
+    }),
+    Test("links: repeated destinations within one projection", () => {
+        out: html("[a](../docs/guide/intro.md#x) [b](../docs/guide/intro.md#x) [c](../docs/guide/intro.md#y) [d](../docs/guide/intro.md)")
+        route: "/docs/document/docs/guide/intro.md"
+        // Repeated and distinct fragments.
+        Assertions.require(out == "<p><a href=\"" + route + "#x\">a</a> <a href=\"" + route + "#x\">b</a> <a href=\"" + route + "#y\">c</a> <a href=\"" + route + "\">d</a></p>")
+        // Repeated rejected destinations stay inert.
+        Assertions.require(html("[q](x.md?a) [q](x.md?a) [p](a%2F.md) [p](a%2F.md)") == "<p>q q p p</p>")
+        // Rejection then admission of different raw destinations.
+        Assertions.require(html("[q](AGENTS.md?) [r](AGENTS.md)") == "<p>q <a href=\"/docs/document/spec/AGENTS.md\">r</a></p>")
+        null
+    }),
+    Test("links: separate contexts, paths and revisions", () => {
+        fromSpec: contextFor("spec/AGENTS.md", catalog.revision, catalog, false)
+        fromGuide: contextFor("docs/guide/intro.md", catalog.revision, catalog, false)
+        // Same raw destination, different source paths.
+        Assertions.require(Markdown.destination("intro.md", fromSpec) == blob(catalog.revision, "spec/intro.md"))
+        Assertions.require(Markdown.destination("intro.md", fromGuide) == "/docs/document/docs/guide/intro.md")
+        Assertions.require(Markdown.destination("../../spec/AGENTS.md#a", fromGuide) == "/docs/document/spec/AGENTS.md#a")
+        // Root escape depends on the source path depth.
+        Assertions.require(Markdown.destination("../../LICENSE", fromGuide) == blob(catalog.revision, "LICENSE"))
+        Assertions.require(Markdown.destination("../../LICENSE", fromSpec) == null)
+        // Exact revision per context.
+        first: contextFor("spec/AGENTS.md", Support.repeat("1", 40), catalog, false)
+        second: contextFor("spec/AGENTS.md", Support.repeat("2", 40), catalog, false)
+        Assertions.require(renderIn(first, "[L](../LICENSE)") == "<p><a href=\"" + blob(Support.repeat("1", 40), "LICENSE") + "\">L</a></p>")
+        Assertions.require(renderIn(second, "[L](../LICENSE)") == "<p><a href=\"" + blob(Support.repeat("2", 40), "LICENSE") + "\">L</a></p>")
+        null
+    }),
+    Test("links: catalog membership with unsorted and duplicate paths", () => {
+        ctx: contextFor("a.md", unsortedCatalog.revision, unsortedCatalog, false)
+        out: renderIn(ctx, "[z](z.md) [a](a.md) [c](b/c.md) [z2](./z.md#k)")
+        // Duplicate paths are not uniquely present.
+        Assertions.require(has(out, "<a href=\"" + blob(unsortedCatalog.revision, "z.md") + "\">z</a>"))
+        Assertions.require(has(out, "<a href=\"" + blob(unsortedCatalog.revision, "z.md") + "#k\">z2</a>"))
+        // Unique paths regardless of order.
+        Assertions.require(has(out, "<a href=\"/docs/document/a.md\">a</a>"))
+        Assertions.require(has(out, "<a href=\"/docs/document/b/c.md\">c</a>"))
+        // Direct destination calls agree.
+        Assertions.require(Markdown.destination("z.md", ctx) == blob(unsortedCatalog.revision, "z.md"))
+        Assertions.require(Markdown.destination("b/c.md", ctx) == "/docs/document/b/c.md")
+        null
+    }),
+    Test("links: site-absolute policy isolation", () => {
+        site: contextFor("spec/AGENTS.md", catalog.revision, catalog, true)
+        plain: contextFor("spec/AGENTS.md", catalog.revision, catalog, false)
+        // Site context admits site-absolute routes.
+        Assertions.require(renderIn(site, "[d](/download/)") == "<p><a href=\"/download/\">d</a></p>")
+        // Canonical documentation context does not.
+        Assertions.require(renderIn(plain, "[d](/download/)") == "<p>d</p>")
+        // Repository-absolute path in the canonical context.
+        Assertions.require(Markdown.destination("/LICENSE", plain) == blob(catalog.revision, "LICENSE"))
+        // Network paths never use the site branch.
+        Assertions.require(Markdown.destination("//example.com/x", site) == null)
+        null
+    }),
+    Test("links: destination admission policy", () => {
+        ctx: contextFor("spec/AGENTS.md", catalog.revision, catalog, false)
+        // Fragment-only.
+        Assertions.require(Markdown.destination("#Top-1", ctx) == "#Top-1")
+        Assertions.require(Markdown.destination("#", ctx) == null)
+        Assertions.require(Markdown.destination("#a%20b", ctx) == null)
+        Assertions.require(Markdown.destination("#a?b", ctx) == null)
+        // External HTTP and HTTPS keep their spelling.
+        Assertions.require(Markdown.destination("https://example.com/a#b", ctx) == "https://example.com/a#b")
+        Assertions.require(Markdown.destination("HTTP://Example.com", ctx) == "HTTP://Example.com")
+        // Other schemes.
+        Assertions.require(Markdown.destination("ftp://example.com/", ctx) == null)
+        Assertions.require(Markdown.destination("mailto:a@example.com", ctx) == null)
+        // Credentials and empty authority.
+        Assertions.require(Markdown.destination("https://user@example.com/", ctx) == null)
+        Assertions.require(Markdown.destination("https://user:pw@example.com", ctx) == null)
+        Assertions.require(Markdown.destination("https:///x", ctx) == null)
+        // Malformed and forbidden characters.
+        Assertions.require(Markdown.destination("a b.md", ctx) == null)
+        Assertions.require(Markdown.destination("a[b.md", ctx) == null)
+        Assertions.require(Markdown.destination("a<b.md", ctx) == null)
+        Assertions.require(Markdown.destination("", ctx) == null)
+        Assertions.require(Markdown.destination(null, ctx) == null)
+        Assertions.require(Markdown.destination(Support.repeat("a", 2049), ctx) == null)
+        // Query and percent-encoding in relative references.
+        Assertions.require(Markdown.destination("AGENTS.md?x=1", ctx) == null)
+        Assertions.require(Markdown.destination("a%2Fb.md", ctx) == null)
+        // Root escape.
+        Assertions.require(Markdown.destination("../../x.md", ctx) == null)
+        // Credential-looking relative path fails segment admission.
+        Assertions.require(Markdown.destination("user@x.md", ctx) == null)
+        // Empty or invalid fragments on relative references.
+        Assertions.require(Markdown.destination("AGENTS.md#", ctx) == null)
+        // Relative references with valid fragments.
+        Assertions.require(Markdown.destination("./AGENTS.md#Top", ctx) == "/docs/document/spec/AGENTS.md#Top")
+        // Network-path reference to the private base authority.
+        Assertions.require(Markdown.destination("//repository.invalid/spec/AGENTS.md", ctx) == "/docs/document/spec/AGENTS.md")
+        // Network-path reference to another authority.
+        Assertions.require(Markdown.destination("//example.com/spec/AGENTS.md", ctx) == null)
+        // Directory target fails segment admission.
+        Assertions.require(Markdown.destination("../docs/", ctx) == null)
+        null
+    }),
+    Test("tables: empty body and mixed alignment", () => {
+        // Header-only table.
+        Assertions.require(html(lines("| A | B |", "| - | - |")) == "<div class=\"table-scroll\"><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>")
+        out: html(lines("| L | N | C | R |", "|:--|---|:-:|--:|", "| 1 | 2 | 3 | 4 |", "| 5 | 6 | 7 | 8 |"))
+        Assertions.require(out == "<div class=\"table-scroll\"><table><thead><tr><th align=\"left\">L</th><th>N</th><th align=\"center\">C</th><th align=\"right\">R</th></tr></thead><tbody><tr><td align=\"left\">1</td><td>2</td><td align=\"center\">3</td><td align=\"right\">4</td></tr><tr><td align=\"left\">5</td><td>6</td><td align=\"center\">7</td><td align=\"right\">8</td></tr></tbody></table></div>")
+        null
+    }),
+    Test("code fence info selects the first space-separated word", () => {
+        // Multiple words and uppercase ASCII.
+        Assertions.require(html(lines("```Rust extra words", "x", "```")) == "<pre class=\"code-block\"><code class=\"language-rust\">x\n</code></pre>")
+        // Tab is not a separator; the word fails admission.
+        Assertions.require(html(lines("```c\tfoo", "x", "```")) == "<pre class=\"code-block\"><code>x\n</code></pre>")
+        // Empty info.
+        Assertions.require(html(lines("```", "x", "```")) == "<pre class=\"code-block\"><code>x\n</code></pre>")
+        // Trimmed uppercase Protos info highlights.
+        protos: html(lines("```  PROTOS  extra", "x", "```"))
+        Assertions.require(has(protos, "<pre class=\"code-block highlighted\"><code class=\"language-protos\">"))
+        null
+    }),
+    Test("presented text: NUL, U+FFFD and U+FEFF", () => {
+        nulText: Support.decode(Array(97, 0, 98, 0))
+        visible: Support.decode(Array(226, 144, 128))
+        // Each NUL shown as U+2400.
+        Assertions.require(Markdown.presentText(nulText) == "a" + visible + "b" + visible)
+        replacement: Support.decode(Array(239, 191, 189))
+        // Legitimate U+FFFD unchanged.
+        Assertions.require(Markdown.presentText("x" + replacement) == "x" + replacement)
+        bom: Support.decode(Array(239, 187, 191))
+        // Leading U+FEFF preserved.
+        Assertions.require(Markdown.presentText(bom + "x") == bom + "x")
+        Assertions.require(Markdown.presentText(bom + Support.decode(Array(0))) == bom + visible)
+        // U+FFFD survives rendering.
+        Assertions.require(has(html("a" + replacement), "a" + replacement))
+        null
+    }),
+    Test("exact rendering of a combined document", () => {
+        out: html(lines(
+            "# Title",
+            "",
+            "See [guide](../docs/guide/intro.md) and `code`.",
+            "",
+            "- one",
+            "- two",
+            "",
+            "3. three",
+            "",
+            "> **q** _e_ ~~d~~"))
+        expected: "<h1 id=\"title\">Title</h1>" +
+            "<p>See <a href=\"/docs/document/docs/guide/intro.md\">guide</a> and <code>code</code>.</p>" +
+            "<ul><li>one</li><li>two</li></ul>" +
+            "<ol start=\"3\"><li>three</li></ol>" +
+            "<blockquote><p><strong>q</strong> <em>e</em> <del>d</del></p></blockquote>"
+        Assertions.require(out == expected)
+        null
+    }),
+    Test("exact task-list rendering and attribute order", () => {
+        out: html(lines("- [x] done", "- [ ] open"))
+        expected: "<ul>" +
+            "<li class=\"task-list-item\"><input checked disabled type=\"checkbox\"> done</li>" +
+            "<li class=\"task-list-item\"><input disabled type=\"checkbox\"> open</li>" +
+            "</ul>"
+        Assertions.require(out == expected)
+        null
+    }),
+    Test("exact heading records and TOC fragments", () => {
+        ctx: contextFor("spec/AGENTS.md", catalog.revision, catalog, false)
+        rendered: Markdown.render(lines("# T", "## Año \u{1f600}", "### b `c`", "#### d", "## a/b"), ctx)
+        headings: rendered.headings
+        // Record count and order.
+        Assertions.require(headings.size() == 5)
+        // Exact records.
+        Assertions.require(headings[0].level == 1 && headings[0].id == "t" && headings[0].text == "T")
+        Assertions.require(headings[1].level == 2 && headings[1].id == "año-\u{1f600}" && headings[1].text == "Año \u{1f600}")
+        Assertions.require(headings[2].level == 3 && headings[2].id == "b-c" && headings[2].text == "b c")
+        Assertions.require(headings[3].level == 4 && headings[3].id == "d")
+        Assertions.require(headings[4].level == 2 && headings[4].id == "ab")
+        toc: Html.render(Render.toc(headings))
+        expected: "<nav aria-labelledby=\"toc-title\" class=\"toc\"><h2 id=\"toc-title\">On this page</h2><ul>" +
+            "<li class=\"toc-level-2\"><a href=\"#a%C3%B1o-%F0%9F%98%80\">Año \u{1f600}</a></li>" +
+            "<li class=\"toc-level-3\"><a href=\"#b-c\">b c</a></li>" +
+            "<li class=\"toc-level-2\"><a href=\"#ab\">a/b</a></li>" +
+            "</ul></nav>"
+        Assertions.require(toc == expected)
+        // Unreserved characters kept; others percent-encoded in uppercase.
+        Assertions.require(Render.headingHref("a-._~Z") == "#a-._~Z")
+        Assertions.require(Render.headingHref("a b/") == "#a%20b%2F")
+        // No qualifying heading.
+        Assertions.require(Html.render(Render.toc(Array(headings[0], headings[3]))) == "")
+        null
     })
 ]
 
