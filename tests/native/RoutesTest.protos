@@ -1321,6 +1321,225 @@ tests: [
         Assertions.require(worker.d064Model == null)
         Assertions.require(worker.d064Digest == null)
     }),
+    Test("local saturation permits demand-driven recovery of every loader", () => {
+        capabilities: {
+            network: null
+            resolver: null
+            timing: {
+                monotonicNanoseconds: () => { 0 }
+            }
+            clock: null
+            filesystem: null
+        }
+
+        service: Service.make(capabilities, null, (line) => { null })
+        control: controlledRefresh(service)
+
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+
+        descriptor: Documents.select(
+            admitted.catalog, "spec/PROTOS_LANGUAGE_SPEC.md"
+        )
+        Assertions.require(descriptor.error == null)
+
+        sourceKey: Documents.cacheKey(descriptor)
+
+        failureUrl: null
+        failureReason: "saturated"
+        calls: 0
+
+        service.upstreams = {
+            get: (url, headers, maximum) => {
+                calls = calls + 1
+
+                if(url == failureUrl) {
+                    ^{
+                        ok: false
+                        reason: failureReason
+                    }
+                }
+
+                if(url == Catalog.commitEndpoint) {
+                    ^Support.got(200, Array(), F.commit)
+                }
+
+                if(url == Catalog.treeEndpoint(F.treeSha)) {
+                    ^Support.got(200, Array(), F.tree)
+                }
+
+                if(url == Releases.endpoint) {
+                    ^Support.got(200, Array(), F.releases)
+                }
+
+                if(url == Announcements.feedUrl) {
+                    ^Support.got(200, Array(), F.atom)
+                }
+
+                if(url == ProjectStatus.issuesEndpoint) {
+                    ^Support.got(200, Array(), F.issues)
+                }
+
+                if(url == ProjectStatus.actionsEndpoint) {
+                    ^Support.got(200, Array(), F.actions(
+                        Array(F.run(1, "completed", "success"))
+                    ))
+                }
+
+                if(url == descriptor.rawUrl) {
+                    ^Support.got(200, Array(), Support.utf8(F.source))
+                }
+
+                Error { message: "Unexpected fixture URL" }.signal()
+            }
+        }
+
+        for(pair in Array(
+            Array("release", Releases.endpoint),
+            Array("news", Announcements.feedUrl),
+            Array("issues", ProjectStatus.issuesEndpoint),
+            Array("actions", ProjectStatus.actionsEndpoint),
+            Array("catalog", Catalog.commitEndpoint),
+            Array("catalog", Catalog.treeEndpoint(F.treeSha)),
+            Array(sourceKey, descriptor.rawUrl)
+        )) {
+            key: pair[0]
+            failureUrl = pair[1]
+
+            input: if(key == sourceKey) {
+                descriptor
+            } else { null }
+
+            cache: service.cacheFor(key)
+            cache.remove(key)
+
+            scheduled: control.scheduled
+            observed: control.observed
+            beforeCalls: calls
+
+            // Optional demand registers exactly one refresh.
+            optional: service.obtain(key, input, false)
+            Assertions.require(optional.status == "unavailable")
+            Assertions.require(control.scheduled == scheduled + 1)
+            Assertions.require(control.observed == observed)
+            Assertions.require(calls == beforeCalls)
+
+            // Required demand joins that same refresh.
+            refused: service.obtain(key, input)
+            Assertions.require(refused.status == "unavailable")
+            Assertions.require(refused.reason == "saturated")
+            Assertions.require(control.scheduled == scheduled + 1)
+            Assertions.require(control.observed == observed + 1)
+
+            Assertions.require(!service.backoff.active(key, 0))
+            Assertions.require(service.inFlight.size() == 0)
+            Assertions.require(service.pendingDescriptors.size() == 0)
+            Assertions.require(cache.lookup(key, 0).entry == null)
+
+            // Capacity is available again, at the same clock instant.
+            failureUrl = null
+
+            recovered: service.obtain(key, input)
+            Assertions.require(recovered.status == "ok")
+            Assertions.require(recovered.state == "fresh")
+            Assertions.require(recovered.label == "MISS")
+
+            Assertions.require(control.scheduled == scheduled + 2)
+            Assertions.require(control.observed == observed + 2)
+            Assertions.require(service.inFlight.size() == 0)
+            Assertions.require(service.pendingDescriptors.size() == 0)
+
+            retained: cache.lookup(key, 0).entry
+            Assertions.require(retained.generation == recovered.generation)
+
+            // Refusal must not extend or replace an admitted entry.
+            // For a catalog with an unchanged tree, the tree request
+            // is intentionally skipped, so exercise its commit stage.
+            failureUrl = if(key == "catalog") {
+                Catalog.commitEndpoint
+            } else { pair[1] }
+
+            cache.invalidate(key)
+
+            stale: service.obtain(key, input)
+            Assertions.require(stale.status == "ok")
+            Assertions.require(stale.state == "stale")
+            Assertions.require(stale.generation == retained.generation)
+
+            Assertions.require(control.observed == observed + 2)
+
+            pending: service.inFlight.current(key)
+            refused = pending.future.value()
+
+            Assertions.require(!refused.ok)
+            Assertions.require(refused.reason == "saturated")
+            Assertions.require(!service.backoff.active(key, 0))
+
+            after: cache.lookup(key, 0).entry
+
+            Assertions.require(after.generation == retained.generation)
+            Assertions.require(after.payload === retained.payload)
+            Assertions.require(after.expiresAt == retained.expiresAt)
+            Assertions.require(after.refreshedAt == retained.refreshedAt)
+
+            failureUrl = null
+
+            // A subsequent demand schedules a new generation
+            // without discarding the retained stale payload.
+            stale = service.obtain(key, input)
+            Assertions.require(stale.generation == retained.generation)
+
+            pending = service.inFlight.current(key)
+            Assertions.require(pending.generation != retained.generation)
+            Assertions.require(pending.future.value().ok)
+
+            fresh: service.obtain(key, input)
+            Assertions.require(fresh.state == "fresh")
+            Assertions.require(fresh.generation == pending.generation)
+
+            Assertions.require(control.scheduled == scheduled + 4)
+            Assertions.require(control.observed == observed + 4)
+            Assertions.require(service.inFlight.size() == 0)
+        }
+    }),
+    Test("external failures retain backoff and admission restrictions", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        for(reason in Array(
+            "deadline", "transport", "budget",
+            "rate-limited", "http-503", "invalid"
+        )) {
+            service.metadata.remove("news")
+            service.backoff.clear("news")
+
+            service.load = (key, generation) => {
+                Service.loadFailure(reason)
+            }
+
+            scheduled: control.scheduled
+            observed: control.observed
+
+            failed: service.obtain("news", null)
+            Assertions.require(failed.status == "unavailable")
+            Assertions.require(failed.reason == reason)
+            Assertions.require(service.backoff.active("news", 0))
+            Assertions.require(control.scheduled == scheduled + 1)
+            Assertions.require(control.observed == observed + 1)
+
+            blocked: service.obtain("news", null)
+            Assertions.require(blocked.status == "unavailable")
+            Assertions.require(blocked.reason == "backoff")
+
+            Assertions.require(control.scheduled == scheduled + 1)
+            Assertions.require(control.observed == observed + 1)
+            Assertions.require(service.inFlight.size() == 0)
+        }
+    }),
     Test("HTML page cache defers model construction", () => {
         worker: Routes.makeWorker(null)
         site: fixtureService().site()

@@ -59,9 +59,14 @@ repository renders, navigates and serves it without maintaining a content fork.
   indexes, published API models and sitemaps still require an admissible
   result; on a miss they await the existing refresh, subject to backoff and
   admission. Expired entries and unavailable Worker copies are never reused.
-  Refresh completion, generation ownership, freshness durations, failure
-  backoff, outbound budgets and deadlines retain their existing mechanisms.
-  There is no periodic polling or extra refresh Actor.
+  Refresh completion, generation ownership, freshness durations, outbound
+  budgets and deadlines retain their existing mechanisms. Local outbound
+  saturation is a capacity refusal, not an upstream failure: its exact cause
+  is preserved through every loader (including catalog and D064), and it does
+  not install an endpoint failure backoff. The next demand may attempt a new
+  refresh, subject to the same admission and budget checks. Actual upstream
+  failures retain their existing backoff. There is no automatic retry loop,
+  retry queue, periodic polling or extra refresh Actor.
 - **Rendering** uses `std:markdown` (CommonMark 0.31.2 + GFM) and `std:html`.
   Raw HTML in sources stays inert text; images render as alternative text;
   links pass a strict destination policy. Constant shell markup lives in

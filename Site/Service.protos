@@ -312,7 +312,11 @@ make: (capabilities, handlerRef, output) => {
                             Config.caches.freshNanoseconds, Config.caches.maxStaleNanoseconds)
                         this.backoff.clear(key)
                     } else {
-                        this.backoff.set(key, this.now(), this.backoffFor(key))
+                        // Local capacity refusal did not contact the
+                        // upstream. The next demand may try again.
+                        if(result.reason != "saturated") {
+                            this.backoff.set(key, this.now(), this.backoffFor(key))
+                        }
                     }
                 }
             }).ensure(() => {
@@ -356,6 +360,7 @@ make: (capabilities, handlerRef, output) => {
             started: if(this.briefLog) { this.now() } else { null }
             commit: this.githubGet(Catalog.commitEndpoint, Config.catalog.maxCommitResponseBytes)
             this.reportFetch("catalog-commit", started, commit)
+            if(!commit.ok && commit.reason == "saturated") { ^commit }
             if(!commit.ok || commit.status != 200) { ^loadFailure("commit-unavailable") }
             snapshot: Catalog.normalizeCommitAsync(commit.body, Config.catalog.maxCommitResponseBytes).value()
             if(snapshot == null) { ^loadFailure("commit-identity") }
@@ -383,6 +388,7 @@ make: (capabilities, handlerRef, output) => {
             treeStarted: if(this.briefLog) { this.now() } else { null }
             tree: this.githubGet(Catalog.treeEndpoint(snapshot.treeSha), Config.catalog.maxTreeResponseBytes)
             this.reportFetch("catalog-tree", treeStarted, tree)
+            if(!tree.ok && tree.reason == "saturated") { ^tree }
             if(!tree.ok || tree.status != 200) { ^loadFailure("tree-unavailable") }
             admitted: Catalog.admitTreeAsync(snapshot, tree.body).value()
             if(!admitted.ok) { ^loadFailure(admitted.reason) }
@@ -432,6 +438,7 @@ make: (capabilities, handlerRef, output) => {
             response: this.githubGet(Releases.endpoint, Config.responseBytes.release)
             this.reportFetch("release", started, response)
             if(!response.ok) {
+                if(response.reason == "saturated") { ^response }
                 ^loadFailure("release-" + response.reason)
             }
             if(response.status != 200) {
@@ -452,6 +459,7 @@ make: (capabilities, handlerRef, output) => {
             response: this.upstreams.get(Announcements.feedUrl, Array(Http.header("Accept", "application/atom+xml")), Config.responseBytes.announcements)
             this.reportFetch("news", started, response)
             if(!response.ok) {
+                if(response.reason == "saturated") { ^response }
                 ^loadFailure("news-" + response.reason)
             }
             if(response.status != 200) {
@@ -472,6 +480,7 @@ make: (capabilities, handlerRef, output) => {
             response: this.githubGet(url, Config.responseBytes.projectStatus)
             this.reportFetch(kind, started, response)
             if(!response.ok) {
+                if(response.reason == "saturated") { ^response }
                 ^loadFailure(kind + "-" + response.reason)
             }
             if(response.status != 200) {
@@ -493,6 +502,7 @@ make: (capabilities, handlerRef, output) => {
             upstreams: this.upstreams
             get: (url, headers, maximum) => { upstreams.get(url, headers, maximum) }
             indexResponse: upstreams.get(D064.indexUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Index)
+            if(!indexResponse.ok && indexResponse.reason == "saturated") { ^indexResponse }
             if(!indexResponse.ok || indexResponse.status != 200) { ^loadFailure("index-unavailable") }
             index: D064.admitIndexAsync(indexResponse.body).value()
             if(!index.ok) { ^loadFailure(index.reason) }

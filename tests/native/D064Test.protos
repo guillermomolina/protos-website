@@ -261,6 +261,148 @@ tests: [
         // Invalid token.
         Assertions.require(D064.fetchPublication(badToken, f.lock).reason == "token-invalid")
     }),
+    Test("publication saturation never installs external failure backoff", () => {
+        f: F.d064()
+
+        for(failAt in Array(1, 2, 3, 4, 5)) {
+            capabilities: {
+                network: null
+                resolver: null
+                timing: {
+                    monotonicNanoseconds: () => { 0 }
+                }
+                clock: null
+                filesystem: null
+            }
+
+            service: Service.make(
+                capabilities, null, (line) => { null }
+            )
+
+            calls: 0
+            refusedAt: failAt
+
+            service.upstreams = {
+                get: (url, headers, maximum) => {
+                    calls = calls + 1
+
+                    if(calls == refusedAt) {
+                        ^{
+                            ok: false
+                            reason: "saturated"
+                        }
+                    }
+
+                    if(url == D064.indexUrl) {
+                        ^Support.got(
+                            200, Array(),
+                            F.d064Index(
+                                F.d064Revision, Array(f.lock)
+                            )
+                        )
+                    }
+
+                    if(url == D064.tokenUrl) {
+                        ^Support.got(200, Array(), tokenBody)
+                    }
+
+                    if(url == D064.manifestUrl(f.lock)) {
+                        ^Support.got(200, Array(), f.manifest)
+                    }
+
+                    if(url == (
+                        D064.registry + "/blobs/sha256:" + f.contentHex
+                    )) {
+                        ^Support.got(
+                            307,
+                            Array(Array("Location", Support.ascii(cdn))),
+                            null
+                        )
+                    }
+
+                    if(url == cdn) {
+                        Assertions.require(
+                            Http.headerValue(headers, "Authorization") == null
+                        )
+
+                        ^Support.got(200, Array(), f.document)
+                    }
+
+                    Error {
+                        message: "Unexpected publication URL"
+                    }.signal()
+                }
+            }
+
+            // Index, token, manifest, blob and redirected CDN.
+            generation: service.metadata.nextGeneration("d064")
+            result: service.runRefresh("d064", generation)
+
+            Assertions.require(!result.ok)
+            Assertions.require(result.reason == "saturated")
+            Assertions.require(calls == failAt)
+            Assertions.require(!service.backoff.active("d064", 0))
+            Assertions.require(service.metadata.lookup("d064", 0).entry == null)
+            Assertions.require(service.inFlight.size() == 0)
+
+            // Retry under demand at the same clock instant.
+            refusedAt = 0
+            calls = 0
+
+            service.scheduleRefresh = (key, generation) => {
+                {
+                    value: () => {
+                        service.runRefresh(key, generation)
+                    }
+                }
+            }
+
+            recovered: service.publishedApi(null, true)
+
+            Assertions.require(recovered.status == "ok")
+            Assertions.require(recovered.state == "fresh")
+            Assertions.require(recovered.label == "MISS")
+            Assertions.require(calls == 5)
+
+            Assertions.require(
+                recovered.lock.d064ManifestDigest ==
+                    f.lock.d064ManifestDigest
+            )
+
+            Assertions.require(
+                recovered.model.revision == F.d064Revision
+            )
+
+            Assertions.require(!service.backoff.active("d064", 0))
+            Assertions.require(service.inFlight.size() == 0)
+
+            // An actual transport failure still installs backoff.
+            service.metadata.invalidate("d064")
+
+            service.upstreams.get = (url, headers, maximum) => {
+                {
+                    ok: false
+                    reason: "deadline"
+                }
+            }
+
+            generation = service.metadata.nextGeneration("d064")
+            result = service.runRefresh("d064", generation)
+
+            Assertions.require(!result.ok)
+            Assertions.require(result.reason == "index-unavailable")
+            Assertions.require(service.backoff.active("d064", 0))
+
+            retained: service.publishedApi(null, false)
+            Assertions.require(retained.status == "ok")
+            Assertions.require(retained.state == "stale")
+
+            Assertions.require(
+                retained.lock.d064ManifestDigest ==
+                    f.lock.d064ManifestDigest
+            )
+        }
+    }),
     Test("model, lagging publication and missing module", () => {
         f: F.d064()
         model: D064.model(f.lock, Json.parseBytes(f.document, 2097152))

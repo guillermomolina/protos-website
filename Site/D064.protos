@@ -233,17 +233,20 @@ admitPublicationAsync: (admission, bytes) => {
 
 fetchPublication: (get, lock) => {
     tokenResponse: get(tokenUrl, Array(Http.header("Accept", "application/json")), Config.responseBytes.d064Token)
+    if(!tokenResponse.ok && tokenResponse.reason == "saturated") { ^tokenResponse }
     if(!tokenResponse.ok || tokenResponse.status != 200) { ^refuse("token-unavailable") }
     token: validToken(tokenResponse.body)
     if(token == null) { ^refuse("token-invalid") }
     bearer: Http.header("Authorization", "Bearer " + token)
 
     manifestResponse: get(manifestUrl(lock), Array(Http.header("Accept", manifestMediaType), bearer), Config.responseBytes.d064Manifest)
+    if(!manifestResponse.ok && manifestResponse.reason == "saturated") { ^manifestResponse }
     if(!manifestResponse.ok || manifestResponse.status != 200) { ^refuse("manifest-unavailable") }
     manifest: admitManifest(lock, manifestResponse.body)
     if(!manifest.ok) { ^manifest }
 
     blob: get(blobUrl(manifest.admission), Array(bearer), Config.responseBytes.d064Document)
+    if(!blob.ok && blob.reason == "saturated") { ^blob }
     if(!blob.ok) { ^refuse("blob-unavailable") }
     body: blob.body
     if(blob.status != 200) {
@@ -253,6 +256,7 @@ fetchPublication: (get, lock) => {
         // The bearer token is never forwarded to the CDN; a second redirect
         // is not followed.
         cdn: get(location, Array(Http.header("Accept", "application/octet-stream")), Config.responseBytes.d064Document)
+        if(!cdn.ok && cdn.reason == "saturated") { ^cdn }
         if(!cdn.ok || cdn.status != 200) { ^refuse("cdn-unavailable") }
         body = cdn.body
     }
