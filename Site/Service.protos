@@ -8,9 +8,10 @@
 // references or JSON-encoded messages.
 //
 // Refresh coordination: per logical key at most one refresh, run as its own
-// RootActor turn (`runRefresh`) through an ordinary self request. Callers for
-// the same key join its Future. A turn suspended in Future.value() lets other
-// turns run; no lock exists.
+// RootActor turn (`runRefresh`) through an ordinary self request.
+// Fresh data returns immediately. Admissible stale data is returned while
+// the shared refresh runs. Only callers requiring missing data await its
+// Future. Optional inputs never wait for upstream refresh completion.
 
 Host: import("std:http/host").Host
 IpAddresses: import("std:network/ip_addresses")
@@ -199,8 +200,8 @@ make: (capabilities, handlerRef, output) => {
 
         cacheFor: (key) => { if(Text.startsWith(key, "source:")) { this.sources } else { this.metadata } }
 
-        // Revalidated after any suspension: never answers an entry that
-        // expired while waiting.
+        // Revalidate the retained entry at the point of observation.
+        // An expired entry must never become a stale response.
         fallback: (cache, key, reason) => {
             entry: cache.lookup(key, this.now()).entry
             if(entry == null) { ^unavailable(reason) }
@@ -213,11 +214,17 @@ make: (capabilities, handlerRef, output) => {
             }
         }
 
+        // Schedule an ordinary RootActor turn without observing its reply.
+        scheduleRefresh: (key, generation) => {
+            Actor.current().request("runRefresh", key, generation)
+        }
+
         // Answers { status: "ok", state, payload, generation, label }
         // or unavailable. The generation belongs to the returned payload,
         // never merely to the latest refresh that was started.
         // descriptor: loader input for source keys (null otherwise).
-        obtain: (key, descriptor) => {
+        // waitForMissing controls only the absence of admissible data.
+        obtain: (key, descriptor, waitForMissing: true) => {
             cache: this.cacheFor(key)
             found: cache.lookup(key, this.now())
             if(found.state == "fresh") {
@@ -243,13 +250,27 @@ make: (capabilities, handlerRef, output) => {
                         descriptor: descriptor
                     }
                 }
-                future: Error.handle(() => { Actor.current().request("runRefresh", key, generation) }, (error) => { null })
+                future: Error.handle(
+                    () => { this.scheduleRefresh(key, generation) },
+                    (error) => { null }
+                )
                 if(future == null) {
                     this.forgetDescriptor(key, generation)
                     ^this.fallback(cache, key, "schedule-failed")
                 }
                 work = this.inFlight.begin(key, generation, future)
             }
+
+            // Scheduling and registration are complete. An admissible
+            // stale payload remains usable without observing the Future.
+            if(found.state == "stale") {
+                retained: this.fallback(cache, key, "refresh-pending")
+                if(retained.status == "ok") { ^retained }
+            }
+
+            // Optional callers can render without this input. Required
+            // callers join the same Future when no admissible data exists.
+            if(!waitForMissing) { ^unavailable("refresh-pending") }
 
             outcome: Error.handle(() => { work.future.value() }, (error) => { loadFailure("refresh-failed") })
             if(outcome.ok && cache.isCurrentGeneration(key, work.generation)) {
@@ -501,8 +522,8 @@ make: (capabilities, handlerRef, output) => {
         // ------------------------------------------------------------------
         // Service operations for Workers
 
-        catalog: (knownRevision) => {
-            result: this.obtain("catalog", null)
+        catalog: (knownRevision, waitForMissing: true) => {
+            result: this.obtain("catalog", null, waitForMissing)
             if(result.status != "ok") { ^result }
             payload: result.payload
             same: knownRevision == payload.snapshot.revision
@@ -560,8 +581,8 @@ make: (capabilities, handlerRef, output) => {
             }
         }
 
-        simple: (key) => {
-            result: this.obtain(key, null)
+        simple: (key, waitForMissing: true) => {
+            result: this.obtain(key, null, waitForMissing)
             if(result.status != "ok") { ^result }
             {
                 status: "ok"
@@ -572,10 +593,21 @@ make: (capabilities, handlerRef, output) => {
             }
         }
 
-        release: () => { this.simple("release") }
-        announcements: () => { this.simple("news") }
-        issues: () => { this.simple("issues") }
-        actions: () => { this.simple("actions") }
+        release: (waitForMissing: true) => {
+            this.simple("release", waitForMissing)
+        }
+
+        announcements: (waitForMissing: true) => {
+            this.simple("news", waitForMissing)
+        }
+
+        issues: (waitForMissing: true) => {
+            this.simple("issues", waitForMissing)
+        }
+
+        actions: (waitForMissing: true) => {
+            this.simple("actions", waitForMissing)
+        }
 
         publishedApi: (knownDigest, includeEnvelope) => {
             result: this.obtain("d064", null)

@@ -113,7 +113,7 @@ makeWorker: (data) => {
         homeReplies: () => {
             dataRef: this.data
             collectHomeReplies((operation) => {
-                dataRef.request(operation)
+                dataRef.request(operation, false)
             })
         }
 
@@ -123,10 +123,15 @@ makeWorker: (data) => {
         }
 
         // Captures the current catalog generation (fresh or admissible stale).
-        refreshCatalog: () => {
+        refreshCatalog: (waitForMissing: true) => {
             known: if(this.catalog == null) { null } else { this.catalog.revision }
-            reply: this.call("catalog", known)
-            if(reply.status != "ok") { ^false }
+            reply: this.call("catalog", known, waitForMissing)
+            if(reply.status != "ok") {
+                this.catalog = null
+                this.snapshot = null
+                this.catalogState = null
+                ^false
+            }
             if(!reply.unchanged) { this.catalog = reply.catalog }
             this.snapshot = reply.snapshot
             this.catalogState = reply.state
@@ -135,7 +140,11 @@ makeWorker: (data) => {
 
         refreshD064: () => {
             reply: this.call("publishedApi", this.d064Digest, false)
-            if(reply.status != "ok") { ^null }
+            if(reply.status != "ok") {
+                this.d064Model = null
+                this.d064Digest = null
+                ^null
+            }
             if(!reply.unchanged) {
                 this.d064Model = reply.model
                 this.d064Digest = reply.lock.d064ManifestDigest
@@ -331,6 +340,7 @@ documentApi: (worker, admitted) => {
     }
     path: Catalog.canonicalPath(familyName, relative)
     if(path == null) { ^apiResponse(404, empty, null, null) }
+    if(!worker.refreshCatalog()) { ^apiResponse(503, empty, null, null) }
     loaded: loadDocument(worker, path)
     if(loaded.status == "not-found") { ^apiResponse(404, empty, null, null) }
     if(loaded.status != "ok") { ^apiResponse(503, empty, null, null) }
@@ -412,7 +422,7 @@ apiModulePage: (worker, request, path, identity) => {
     digest: worker.d064Digest
     state: reply.state
 
-    worker.refreshCatalog()
+    worker.refreshCatalog(false)
 
     module: D064.moduleNamed(model, identity)
     if(module == null) { ^errorPage(worker, request, 404, path) }
@@ -528,7 +538,7 @@ homePage: (worker, request) => {
 editorialPage: (worker, request, path) => {
     site: worker.siteData()
     if(site == null) { ^errorPage(worker, request, 503, path) }
-    worker.refreshCatalog()
+    worker.refreshCatalog(false)
     catalog: if(worker.catalog == null) {
         {
             entries: Array()
@@ -642,7 +652,7 @@ apiIndexPage: (worker, request) => {
     digest: worker.d064Digest
     state: reply.state
 
-    worker.refreshCatalog()
+    worker.refreshCatalog(false)
     mainRevision: currentMainRevision(worker)
 
     key: htmlKey(Array("api-index", digest, state, mainRevision))
@@ -668,7 +678,7 @@ sourceIndexPage: (worker, request) => {
 }
 
 newsPage: (worker, request) => {
-    reply: worker.call("announcements")
+    reply: worker.call("announcements", false)
     site: worker.siteData()
     key: htmlKey(Array("news", liveIdentity(reply)))
 

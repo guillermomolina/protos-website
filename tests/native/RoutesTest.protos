@@ -94,14 +94,40 @@ fixtureService: () => {
     service
 }
 
+// The fixture schedules no external work. A test explicitly observes
+// the registered Future or executes its refresh turn. Observation counts
+// prove whether an operation attempted to wait for upstream completion.
+controlledRefresh: (service) => {
+    control: {
+        scheduled: 0
+        observed: 0
+        refuse: false
+    }
+
+    service.scheduleRefresh = (key, generation) => {
+        control.scheduled = control.scheduled + 1
+
+        if(control.refuse) { ^null }
+
+        {
+            value: () => {
+                control.observed = control.observed + 1
+                service.runRefresh(key, generation)
+            }
+        }
+    }
+
+    control
+}
+
 fixtureWorker: (service) => {
     worker: Routes.makeWorker(null)
     worker.homeReplies = () => {
         Array(
-            service.release(),
-            service.announcements(),
-            service.issues(),
-            service.actions()
+            service.release(false),
+            service.announcements(false),
+            service.issues(false),
+            service.actions(false)
         )
     }
     worker.call = (operation, ...arguments) => {
@@ -109,10 +135,15 @@ fixtureWorker: (service) => {
         if(operation == "asset") {
             ^service.asset(arguments[0])
         }
+        waitForMissing: if(arguments.size() == 0) {
+            true
+        } else { arguments[0] }
+
         if(operation == "announcements") {
-            ^service.announcements()
+            ^service.announcements(waitForMissing)
         }
-        service.simple(operation)
+
+        service.simple(operation, waitForMissing)
     }
     worker
 }
@@ -852,51 +883,86 @@ tests: [
     }),
     Test("live replies carry the generation of their actual payload", () => {
         service: fixtureService()
+        control: controlledRefresh(service)
 
         first: service.announcements()
         Assertions.require(first.status == "ok")
         Assertions.require(first.label == "HIT")
+
         Assertions.require(
             first.generation ==
                 service.metadata.lookup("news", 0).entry.generation
         )
 
-        service.metadata.invalidate("news")
-        second: service.metadata.nextGeneration("news")
-
-        service.inFlight.begin("news", second, {
-            value: () => { service.runRefresh("news", second) }
-        })
-
-        refreshed: service.announcements()
-        Assertions.require(refreshed.label == "MISS")
-        Assertions.require(refreshed.generation == second)
-        Assertions.require(second != first.generation)
+        Assertions.require(control.scheduled == 0)
 
         service.metadata.invalidate("news")
-        failed: service.metadata.nextGeneration("news")
-        service.load = (key, generation) => {
-            Service.loadFailure("fixture-failed")
-        }
-
-        service.inFlight.begin("news", failed, {
-            value: () => { service.runRefresh("news", failed) }
-        })
 
         stale: service.announcements()
         Assertions.require(stale.status == "ok")
         Assertions.require(stale.state == "stale")
+        Assertions.require(stale.label == "STALE")
+        Assertions.require(stale.generation == first.generation)
+
+        work: service.inFlight.current("news")
+        second: work.generation
+
+        Assertions.require(second != first.generation)
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        // Required and optional callers both reuse admissible stale data.
+        repeated: service.announcements(false)
+        Assertions.require(repeated.generation == first.generation)
+        Assertions.require(repeated.state == "stale")
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        completed: work.future.value()
+        Assertions.require(completed.ok)
+        Assertions.require(service.inFlight.size() == 0)
+
+        refreshed: service.announcements()
+        Assertions.require(refreshed.label == "HIT")
+        Assertions.require(refreshed.state == "fresh")
+        Assertions.require(refreshed.generation == second)
+
+        service.metadata.invalidate("news")
+        service.load = (key, generation) => {
+            Service.loadFailure("fixture-failed")
+        }
+
+        stale = service.announcements()
+        Assertions.require(stale.status == "ok")
+        Assertions.require(stale.state == "stale")
         Assertions.require(stale.generation == second)
+
+        Assertions.require(control.scheduled == 2)
+        Assertions.require(control.observed == 1)
+
+        failed: service.inFlight.current("news").future.value()
+        Assertions.require(!failed.ok)
+        Assertions.require(service.inFlight.size() == 0)
+        Assertions.require(service.backoff.active("news", 0))
+
+        // Failure does not replace the retained payload or its generation.
+        stale = service.announcements()
+        Assertions.require(stale.generation == second)
+        Assertions.require(stale.state == "stale")
+        Assertions.require(control.scheduled == 2)
+        Assertions.require(control.observed == 2)
 
         service.metadata.remove("news")
         unavailable: service.announcements()
         Assertions.require(unavailable.status != "ok")
+        Assertions.require(control.scheduled == 2)
 
         recovered: service.metadata.nextGeneration("news")
         Assertions.require(
             service.metadata.insert("news", recovered, "news",
                 first.data, 1, 0, 1000000000, 2000000000)
         )
+
         service.backoff.clear("news")
         Assertions.require(service.announcements().generation == recovered)
     }),
@@ -904,7 +970,7 @@ tests: [
         service: fixtureService()
         old: service.announcements()
 
-        service.metadata.invalidate("news")
+        service.metadata.remove("news")
         pending: service.metadata.nextGeneration("news")
         newest: pending
 
@@ -923,11 +989,337 @@ tests: [
         })
 
         result: service.announcements()
+        service.inFlight.finish("news", pending)
         Assertions.require(result.status == "ok")
         Assertions.require(result.state == "stale")
         Assertions.require(result.generation == newest)
         Assertions.require(result.generation != pending)
         Assertions.require(result.data.size() == 0)
+    }),
+    Test("cold optional feeds render without observing upstream futures", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        for(pair in liveRoutes) {
+            service.metadata.remove(pair[0])
+        }
+
+        worker: fixtureWorker(service)
+        dispatch: Routes.makeDispatcher(worker)
+
+        first: dispatch(requestFor("/"))
+        Assertions.require(first.status == 200)
+        Assertions.require(control.scheduled == 4)
+        Assertions.require(control.observed == 0)
+        Assertions.require(service.inFlight.size() == 4)
+
+        firstTag: Http.headerValue(first.headers, "ETag")
+
+        second: dispatch(requestFor("/"))
+        Assertions.require(second.status == 200)
+        Assertions.require(
+            Http.headerValue(second.headers, "ETag") == firstTag
+        )
+
+        emptyNews: dispatch(requestFor("/community/news/"))
+        Assertions.require(emptyNews.status == 200)
+        Assertions.require(Text.contains(
+            Text.decodeExact(emptyNews.body),
+            "temporarily unavailable"
+        ))
+
+        Assertions.require(control.scheduled == 4)
+        Assertions.require(control.observed == 0)
+
+        // The API requires data and joins the already scheduled Future.
+        api: dispatch(requestFor("/api/live/news"))
+        Assertions.require(api.status == 200)
+        Assertions.require(control.scheduled == 4)
+        Assertions.require(control.observed == 1)
+        Assertions.require(service.inFlight.size() == 3)
+
+        populated: dispatch(requestFor("/community/news/"))
+        Assertions.require(populated.status == 200)
+        Assertions.require(Text.contains(
+            Text.decodeExact(populated.body), "Newer"
+        ))
+
+        Assertions.require(
+            Http.headerValue(populated.headers, "ETag") !=
+                Http.headerValue(emptyNews.headers, "ETag")
+        )
+
+        updated: dispatch(requestFor("/"))
+        Assertions.require(updated.status == 200)
+        Assertions.require(
+            Http.headerValue(updated.headers, "ETag") != firstTag
+        )
+
+        Assertions.require(control.scheduled == 4)
+        Assertions.require(control.observed == 1)
+
+        for(key in Array("release", "issues", "actions")) {
+            work: service.inFlight.current(key)
+            Assertions.require(work.future.value().ok)
+        }
+
+        Assertions.require(service.inFlight.size() == 0)
+        Assertions.require(control.observed == 4)
+    }),
+    Test("expired source joins required refresh without serving old data", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        instant: 10
+        service.now = () => { instant }
+
+        key: "source:fixture"
+        descriptor: { path: "spec/fixture.md" }
+
+        first: service.sources.nextGeneration(key)
+
+        Assertions.require(
+            service.sources.insert(
+                key, first, "identity", "OLD",
+                3, 0, 10, 20
+            )
+        )
+
+        service.load = (requested, generation) => {
+            Assertions.require(requested == key)
+            pending: service.pendingDescriptors[key]
+
+            Assertions.require(pending.generation == generation)
+            Assertions.require(
+                pending.descriptor.path == descriptor.path
+            )
+
+            {
+                ok: true
+                identity: "identity"
+                payload: "NEW"
+                cost: 3
+            }
+        }
+
+        stale: service.obtain(key, descriptor)
+        Assertions.require(stale.status == "ok")
+        Assertions.require(stale.state == "stale")
+        Assertions.require(stale.generation == first)
+        Assertions.require(stale.payload == "OLD")
+
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        pending: service.inFlight.current(key).generation
+
+        instant = 20
+
+        optional: service.obtain(key, descriptor, false)
+        Assertions.require(optional.status != "ok")
+        Assertions.require(service.sources.lookup(key, instant).entry == null)
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        required: service.obtain(key, descriptor)
+        Assertions.require(required.status == "ok")
+        Assertions.require(required.state == "fresh")
+        Assertions.require(required.label == "MISS")
+        Assertions.require(required.payload == "NEW")
+        Assertions.require(required.generation == pending)
+
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 1)
+        Assertions.require(service.inFlight.size() == 0)
+        Assertions.require(service.pendingDescriptors.size() == 0)
+    }),
+    Test("refresh admission and scheduling refusal preserve bounds", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        key: "source:fixture"
+        descriptor: { path: "spec/fixture.md" }
+
+        maximum: service.inFlight.maxKeys
+        service.inFlight.maxKeys = 0
+
+        refused: service.obtain(key, descriptor, false)
+        Assertions.require(refused.status != "ok")
+        Assertions.require(control.scheduled == 0)
+        Assertions.require(control.observed == 0)
+        Assertions.require(service.pendingDescriptors.size() == 0)
+
+        service.inFlight.maxKeys = maximum
+        control.refuse = true
+
+        failed: service.obtain(key, descriptor, false)
+        Assertions.require(failed.status != "ok")
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+        Assertions.require(service.inFlight.size() == 0)
+        Assertions.require(service.pendingDescriptors.size() == 0)
+
+        first: service.announcements()
+        service.metadata.invalidate("news")
+
+        stale: service.announcements()
+        Assertions.require(stale.status == "ok")
+        Assertions.require(stale.state == "stale")
+        Assertions.require(stale.generation == first.generation)
+        Assertions.require(control.scheduled == 2)
+        Assertions.require(control.observed == 0)
+        Assertions.require(service.inFlight.size() == 0)
+    }),
+    Test("optional catalogs never reuse expired Worker copies", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        instant: 0
+        service.now = () => { instant }
+
+        service.prepared.content["learn"] =
+            "# Learn\n\nEditorial fixture."
+
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        fixture: F.d064()
+        root: Json.parseBytes(fixture.document, 2097152)
+        model: D064.model(fixture.lock, root)
+
+        service.load = (key, generation) => {
+            if(key == "catalog") {
+                ^{
+                    ok: true
+                    identity: snapshot.revision
+                    cost: 1
+                    payload: {
+                        snapshot: snapshot
+                        catalog: catalog
+                    }
+                }
+            }
+
+            if(key == "d064") {
+                ^{
+                    ok: true
+                    identity: fixture.lock.d064ManifestDigest
+                    cost: 1
+                    payload: {
+                        lock: fixture.lock
+                        model: model
+                        root: root
+                    }
+                }
+            }
+
+            Service.loadFailure("unexpected-fixture-key")
+        }
+
+        worker: Routes.makeWorker(null)
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^null }
+            if(operation == "site") { ^service.site() }
+
+            if(operation == "catalog") {
+                ^service.catalog(arguments[0], arguments[1])
+            }
+
+            if(operation == "publishedApi") {
+                ^service.publishedApi(arguments[0], arguments[1])
+            }
+
+            Error {
+                message: "Unexpected fixture operation: " + operation
+            }.signal()
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+
+        // An editorial page can render before catalog admission.
+        page: dispatch(requestFor("/learn/"))
+        Assertions.require(page.status == 200)
+        Assertions.require(worker.catalog == null)
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        count: worker.pages.size()
+
+        Assertions.require(
+            dispatch(requestFor("/learn/")).status == 200
+        )
+
+        Assertions.require(worker.pages.size() == count)
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 0)
+
+        // D064 is required for API pages; its catalog comparison is not.
+        api: dispatch(requestFor("/reference/standard-library/api/"))
+        Assertions.require(api.status == 200)
+        Assertions.require(worker.d064Model != null)
+        Assertions.require(worker.catalog == null)
+        Assertions.require(control.scheduled == 2)
+        Assertions.require(control.observed == 1)
+
+        module: dispatch(requestFor(
+            "/reference/standard-library/api/uri/"
+        ))
+
+        Assertions.require(module.status == 200)
+        Assertions.require(control.observed == 1)
+
+        // A catalog API request joins the pending catalog refresh.
+        response: dispatch(requestFor("/api/live/docs/catalog"))
+        Assertions.require(response.status == 200)
+        Assertions.require(worker.catalog.revision == snapshot.revision)
+        Assertions.require(control.scheduled == 2)
+        Assertions.require(control.observed == 2)
+
+        Assertions.require(
+            dispatch(requestFor("/learn/")).status == 200
+        )
+
+        retained: service.metadata.lookup("catalog", instant).entry
+        instant = retained.expiresAt
+
+        // The Worker previously held a catalog; expiry invalidates
+        // that local copy even though the next refresh is pending.
+        page = dispatch(requestFor("/learn/"))
+        Assertions.require(page.status == 200)
+        Assertions.require(worker.catalog == null)
+        Assertions.require(worker.snapshot == null)
+        Assertions.require(worker.catalogState == null)
+
+        Assertions.require(control.scheduled == 3)
+        Assertions.require(control.observed == 2)
+
+        // A required caller waits for the same refresh and recovers.
+        response = dispatch(requestFor("/api/live/docs/catalog"))
+        Assertions.require(response.status == 200)
+        Assertions.require(worker.catalog.revision == snapshot.revision)
+        Assertions.require(worker.catalogState == "fresh")
+        Assertions.require(control.scheduled == 3)
+        Assertions.require(control.observed == 3)
+        Assertions.require(service.inFlight.size() == 0)
+
+        // D064 may also expire. An unavailable publication must not
+        // leave its former model available inside the Worker.
+        service.metadata.remove("d064")
+        service.backoff.set("d064", instant, 1000000000)
+
+        response = dispatch(requestFor(
+            "/reference/standard-library/api/"
+        ))
+
+        Assertions.require(response.status == 503)
+        Assertions.require(worker.d064Model == null)
+        Assertions.require(worker.d064Digest == null)
     }),
     Test("HTML page cache defers model construction", () => {
         worker: Routes.makeWorker(null)

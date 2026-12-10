@@ -48,7 +48,20 @@ repository renders, navigates and serves it without maintaining a content fork.
   their existing representation identities. Freshness checks run before
   representation lookup; a hit reuses the bytes and their SHA-256 ETag
   without reconstructing the page model. Arbitrary search filters and error
-  responses are not admitted. Cache budgets and upstream policies are unchanged.
+  responses are not admitted. Cache budgets and upstream limits are unchanged.
+- **Demand-driven refresh** returns fresh data immediately. An admissible
+  stale entry is returned without waiting for the refresh Future; the RootActor
+  starts or joins the existing single refresh for that key. Home and news may
+  initially omit live feeds, editorial pages may omit catalog-based links,
+  and published API pages may omit the development-catalog comparison when
+  unavailable. These optional inputs schedule refresh without waiting. APIs
+  exposing upstream data, canonical documents, catalog views, directory
+  indexes, published API models and sitemaps still require an admissible
+  result; on a miss they await the existing refresh, subject to backoff and
+  admission. Expired entries and unavailable Worker copies are never reused.
+  Refresh completion, generation ownership, freshness durations, failure
+  backoff, outbound budgets and deadlines retain their existing mechanisms.
+  There is no periodic polling or extra refresh Actor.
 - **Rendering** uses `std:markdown` (CommonMark 0.31.2 + GFM) and `std:html`.
   Raw HTML in sources stays inert text; images render as alternative text;
   links pass a strict destination policy. Constant shell markup lives in
