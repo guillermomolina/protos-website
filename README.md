@@ -5,17 +5,17 @@ Protos Native application. Canonical Protos documentation is owned by
 [`guillermomolina/protos`](https://github.com/guillermomolina/protos); this
 repository renders, navigates and serves it without maintaining a content fork.
 
-> Status: WEB016-C/D implementation. Core and Standard Library
-> contracts were reviewed at `90daaf45391ab6104561d5f2dc4c57b212fec688`.
-> The local Native runtime baseline is `0.4.272-SNAPSHOT`
-> at `6c4f3070b1f5ff17867de276f534bf032d51a221`, including I191 Standard Library source analysis.
-> Local Native application acceptance passed: 90 application tests,
-> 22 repository tests and five real transport contract checks.
-> The acceptance runtime was built from a clean source revision.
+> Status: WEB016-C/D implementation with WEB016-E automated image
+> distribution. Core and Standard Library contracts were reviewed at
+> `90daaf45391ab6104561d5f2dc4c57b212fec688`.
+> The website runtime is the Protos Native development SNAPSHOT selected by
+> `protos-runtime.lock.json`; the initial selection contains BUG054.
+> CI builds that Native distribution directly from the exact locked Protos
+> revision; publishing a Protos language release is no longer a prerequisite.
 > Production readiness, complete browser visual parity and search-engine
-> indexing outcomes are not claimed.
-> Publication, deployment, ingress validation and cutover belong
-> to the separate WEB016-E gate.
+> indexing outcomes are not claimed. Image publication is automatic;
+> ingress validation, deployment and cutover remain manual WEB016-E
+> decisions.
 
 ## Architecture
 
@@ -88,11 +88,18 @@ repository renders, navigates and serves it without maintaining a content fork.
   exporting `Main` and `Handler`. Test Tool suites are
   registered in `tests.toml`, not exported. The dependency-free resolution
   input contains no exports, so `protos.lock` is unchanged by export edits.
-- `protos-runtime.lock.json`: Native runtime `0.4.272-SNAPSHOT`,
-  revision `6c4f3070b1f5ff17867de276f534bf032d51a221`, Linux amd64.
+- `protos-runtime.lock.json` (schema 2): the single CI authority for the
+  website runtime: Protos repository, Native SNAPSHOT `runtimeVersion`,
+  exact `sourceRevision`, Linux amd64 platform, and the digest-pinned
+  builder, runtime base and unpack images. Initially `0.4.287-SNAPSHOT` at
+  `1657516761332b97ad87fe8c9486daa511c7293f` (contains BUG054). This
+  development runtime is distinct from the latest public Protos release the
+  website displays (`protos-release.lock.json` / release discovery).
 - Lexer and highlighting are provided by the installed Standard Library:
   `std:source/lexer` and `std:source/highlight`.
-- No Protos source checkout or vendored package is required.
+- Local execution requires no Protos source checkout or vendored
+  package. CI uses a temporary checkout only to build the locked
+  Native distribution.
 
 ## Local development
 
@@ -145,9 +152,9 @@ validated on Native 0.4.286-SNAPSHOT at
 At task allocation the latest published public prerelease was `v0.4.272`,
 which does **not** include TOOL017 and cannot run project tests. TOOL017
 is merged into Protos main; its availability in a published Native
-distribution is a separate release concern. `protos-runtime.lock.json`
-still records the validated application runtime and has not been changed
-to claim otherwise. There is no fallback to the removed private runner or
+distribution is a separate release concern. The runtime selected by
+`protos-runtime.lock.json` (a development SNAPSHOT built from source by CI)
+contains TOOL017 and I196. There is no fallback to the removed private runner or
 to any other execution route on older runtimes.
 
 Every Makefile test target first runs `make test-tool-check`, a
@@ -363,8 +370,9 @@ slow-client/disconnect scenario whose behavior is recorded, not assumed.
 Historical evidence, recorded with the former private runner
 (`protos run WebsiteTests`) and the former Python repository checks before
 the Test Tool migration; it has not been re-recorded for the current suites.
-The Native development runtime recorded in `protos-runtime.lock.json`
-was used for the following checks:
+The historical Native runtime `0.4.272-SNAPSHOT` at
+`6c4f3070b1f5ff17867de276f534bf032d51a221` was used for
+the following checks:
 
 - 90 application tests, zero failures.
 - 22 repository tests, zero failures.
@@ -388,6 +396,27 @@ was used for the following checks:
 
 These are local acceptance observations, not production capacity,
 availability or search-engine indexing guarantees.
+
+### BUG054 local acceptance evidence
+
+Website revision `17a2fd5`, using clean Native
+`0.4.287-SNAPSHOT` built from Protos revision
+`1657516761332b97ad87fe8c9486daa511c7293f`:
+
+- 115/115 functional Cases.
+- 24/24 repository Cases.
+- 5/5 transport Cases.
+- 23/23 performance Cases.
+- 167/167 total Cases.
+- Native HTTP regression acceptance passed.
+- 7,000 workload requests completed without errors.
+- No sustained RSS growth during the cached-document workload.
+- Integrated public smoke acceptance completed with zero failures.
+
+These observations apply to the previously validated local
+Native runtime and website revision. They do not establish
+acceptance of the new CI workflow, its OCI image or production
+deployment.
 
 ## Routes
 
@@ -442,7 +471,63 @@ repository, not hidden here.
 Production runs only behind a private Traefik reverse proxy with external TLS
 termination; the backend listener is never published directly. The
 `Dockerfile` is a `linux/amd64` contract that requires explicit digest-pinned
-base images and a verified Native release distribution (no SNAPSHOT); the
-manual `publish-image` workflow is gated by WEB016-E approval and never
-deploys. Selecting the production artifact identity, publication and cutover
-are WEB016-E.
+base images, a verified Native distribution and its exact source revision. It
+admits either a development SNAPSHOT (`artifact_kind=development-native-distribution`,
+`public_release=false`) or an explicit public prerelease
+(`artifact_kind=public-prerelease`, `public_release=true`, matching release
+tag), verifies the external archive checksum, the internal `SHA256SUMS`, and
+the `SOURCE.txt`/`RUNTIME.txt` metadata, and labels the image with
+`io.protoslang.native.{source-revision,version,sha256}`.
+
+### Image publication (automatic)
+
+`.github/workflows/publish-image.yml` runs on every push to `protos` and on
+manual dispatch (no inputs):
+
+1. Validates `protos-runtime.lock.json` (exact fields, schema 2, repository,
+   canonical SNAPSHOT version, 40-hex revision, linux/amd64, digest-pinned
+   images).
+2. Checks out `guillermomolina/protos` at the exact locked revision into
+   `.ci-protos`, verifying HEAD and a clean tree.
+3. Pulls the locked `protos-ci` builder with the repository `GITHUB_TOKEN`
+   (fails if unavailable) and runs `mvn -q clean`, `make build-native` and
+   `python3 dist/build_native.py` inside it, mounting only `.ci-protos`.
+4. Verifies the archive against its `.sha256` file and its SNAPSHOT
+   metadata, then computes the archive SHA-256 (a build output, not a lock
+   value).
+5. Prepares website data, builds and pushes the image with a
+   `sha-<commit>` discovery tag (no `latest`), pulls the manifest digest
+   anonymously and verifies platform and Native provenance labels.
+
+The step summary records the website commit, Protos revision and version,
+archive SHA-256 and the immutable reference
+`ghcr.io/guillermomolina/protos-website@sha256:...`. That digest, never a
+mutable tag, identifies the deployable image. The workflow does not deploy.
+
+Updating the runtime normally means editing `sourceRevision` in the lock and,
+when necessary, `runtimeVersion` and a compatible `builderImage` digest.
+
+### Manual validation and deployment
+
+Validation on mafalda and any cutover are manual and separately authorized,
+using only the immutable reference from the step summary:
+
+```sh
+docker pull --platform linux/amd64 ghcr.io/guillermomolina/protos-website@sha256:<digest>
+docker image inspect --format '{{json .Config.Labels}}' \
+    ghcr.io/guillermomolina/protos-website@sha256:<digest>
+```
+
+### Optional local compose build
+
+`compose.yaml` builds from a locally supplied, verified Native archive at
+`dist-input/protos-native.zip`; every input is explicit and must match the
+runtime lock and the archive:
+
+```sh
+BASE_IMAGE=<lock baseImage> UNPACK_IMAGE=<lock unpackImage> \
+NATIVE_DIST_VERSION=<lock runtimeVersion> \
+NATIVE_DIST_SOURCE_REVISION=<lock sourceRevision> \
+NATIVE_DIST_SHA256=<sha256 of dist-input/protos-native.zip> \
+docker compose up --build
+```

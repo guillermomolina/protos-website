@@ -69,7 +69,8 @@ supported or fallback production path.
   termination. The application backend is never exposed as a public listener.
 - The production image is Linux amd64 only, runs as a non-root user with
   read-only application files, contains no JVM and no Node process, and is
-  built only from a verified Native distribution with explicit provenance.
+  built only from a verified Native distribution with explicit provenance
+  (a locked development SNAPSHOT build or an explicit public prerelease).
 - The registry workflow may publish a full commit-SHA tag for discovery, but a
   mutable tag is never deployment authority; deployment consumes an immutable
   manifest digest.
@@ -89,11 +90,25 @@ supported or fallback production path.
 ## WEB016 implementation versus deployment
 
 WEB016-C/D is the implementation slice: application code, tests, preparation
-scripts and image/workflow contracts. It does not approve publication,
-deployment, ingress validation or cutover. WEB016-E is the separate gate that
-selects the production Native artifact identity, validates protected ingress,
-publishes the image and performs cutover. Nothing in WEB016-C/D may deploy or
-cut over the website automatically.
+scripts and image/workflow contracts. WEB016-E remains the separate gate for
+protected ingress acceptance, deployment and production cutover decisions.
+
+Approved delivery contract:
+
+- A verified Protos Native development SNAPSHOT distribution is an admitted
+  website image input when its exact source revision and implementation
+  version are selected by the committed `protos-runtime.lock.json`. Publishing
+  a Protos language release is not a prerequisite for a runtime update.
+- The `publish-image` workflow is authorized to build the Native distribution
+  from that exact revision with the locked digest-pinned builder, construct
+  the website image and publish it to GHCR automatically after pushes.
+- Automatic registry publication is not authorization for deployment. The
+  immutable manifest digest is the only deployment authority; production
+  operations (including mafalda) remain manual and separately authorized.
+- Exact source provenance, Linux amd64, non-root execution, read-only
+  application files, no JVM or Node, the repository-scoped `GITHUB_TOKEN`,
+  anonymous registry readability and no write authority to
+  `guillermomolina/protos` remain mandatory.
 
 ## Working rules
 

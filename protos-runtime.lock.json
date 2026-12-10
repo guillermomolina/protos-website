@@ -1,7 +1,10 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "repository": "guillermomolina/protos",
-  "runtimeVersion": "0.4.272-SNAPSHOT",
-  "sourceRevision": "6c4f3070b1f5ff17867de276f534bf032d51a221",
-  "platform": "linux/amd64"
+  "runtimeVersion": "0.4.287-SNAPSHOT",
+  "sourceRevision": "1205b0bb727667c63f6d278424576e8afbaf458b",
+  "platform": "linux/amd64",
+  "builderImage": "ghcr.io/guillermomolina/protos-ci@sha256:9b409221c6f08424e00fa60fd2538acb8b1fc62a7de6439504f73ffdcb698b0c",
+  "baseImage": "docker.io/library/ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+  "unpackImage": "docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
 }

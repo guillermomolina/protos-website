@@ -1,5 +1,7 @@
 # Local container validation only. The backend is bound to loopback; public
 # exposure is provided exclusively by the private Traefik ingress (WEB016-E).
+# Optional manual validation from a supplied verified Native archive at
+# dist-input/protos-native.zip; inputs must match protos-runtime.lock.json.
 services:
   site:
     build:
@@ -9,7 +11,8 @@ services:
         BASE_IMAGE: ${BASE_IMAGE:?set BASE_IMAGE to a digest-pinned glibc image}
         UNPACK_IMAGE: ${UNPACK_IMAGE:?set UNPACK_IMAGE to a digest-pinned image}
         NATIVE_DIST_SHA256: ${NATIVE_DIST_SHA256:?set the verified Native distribution SHA-256}
-        NATIVE_DIST_VERSION: ${NATIVE_DIST_VERSION:?set the Native distribution version}
+        NATIVE_DIST_VERSION: ${NATIVE_DIST_VERSION:?set the Native distribution version (X.Y.Z-SNAPSHOT development or X.Y.Z public)}
+        NATIVE_DIST_SOURCE_REVISION: ${NATIVE_DIST_SOURCE_REVISION:?set the exact 40-hex Protos source revision of the Native archive}
     platform: linux/amd64
     read_only: true
     user: "10001:10001"

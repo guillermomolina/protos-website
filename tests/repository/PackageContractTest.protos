@@ -30,6 +30,52 @@ obsoletePaths: Array(
     ".node-version", ".npmrc", "server", "src", "protos-vscode-source.lock.json"
 )
 
+runtimeLockFields: Array(
+    "schemaVersion", "repository", "runtimeVersion", "sourceRevision",
+    "platform", "builderImage", "baseImage", "unpackImage"
+)
+
+// True when every scalar of `text` is an ASCII octet in [low, high] or in
+// the second range [low2, high2].
+allOctetsIn: (text, low, high, low2, high2) => {
+    index: 0
+    while(index < text.size()) {
+        octet: Text.leadOctet(text[index])
+        if(!((octet >= low && octet <= high) || (octet >= low2 && octet <= high2))) { ^false }
+        index = index + 1
+    }
+    true
+}
+
+// Exactly `length` lowercase hexadecimal digits.
+isLowerHex: (text, length) => {
+    text != null && text.size() == length && allOctetsIn(text, 48, 57, 97, 102)
+}
+
+// Canonical non-negative decimal: digits only, no leading zero.
+isCanonicalNumber: (text) => {
+    if(text.size() == 0 || !allOctetsIn(text, 48, 57, 48, 57)) { ^false }
+    text == "0" || !Text.startsWith(text, "0")
+}
+
+// MAJOR.MINOR.PATCH-SNAPSHOT with canonical numeric components.
+isSnapshotVersion: (text) => {
+    if(text == null || !Text.endsWith(text, "-SNAPSHOT")) { ^false }
+    parts: Text.split(Text.slice(text, 0, text.size() - "-SNAPSHOT".size()), ".")
+    if(parts.size() != 3) { ^false }
+    ok: true
+    for(part in parts) { if(!isCanonicalNumber(part)) { ok = false } }
+    ok
+}
+
+// name@sha256:<64 lowercase hex> with a non-empty name.
+isDigestPinned: (image) => {
+    if(image == null) { ^false }
+    at: Text.indexOf(image, "@sha256:", 0)
+    if(at <= 0) { ^false }
+    isLowerHex(Text.slice(image, at + "@sha256:".size(), image.size()), 64)
+}
+
 tests: [
     Test("lock digest matches resolution input", (environment) => {
         fs: environment.filesystem
@@ -55,12 +101,141 @@ tests: [
         lock: R.readJson(environment.filesystem, "protos-runtime.lock.json")
         // Runtime lock parsed.
         Assertions.require(lock != null)
-        // Source revision.
-        Assertions.require(Json.stringField(lock, "sourceRevision") == "6c4f3070b1f5ff17867de276f534bf032d51a221")
-        // Runtime version.
-        Assertions.require(Json.stringField(lock, "runtimeVersion") == "0.4.272-SNAPSHOT")
+        // No missing or unexpected fields.
+        Assertions.require(Json.exactFields(lock, runtimeLockFields))
+        // Supported schema version.
+        Assertions.require(Json.integerField(lock, "schemaVersion", 0, 1000) == 2)
+        // Exact source repository.
+        Assertions.require(Json.stringField(lock, "repository") == "guillermomolina/protos")
+        // Canonical numeric SNAPSHOT runtime version.
+        Assertions.require(isSnapshotVersion(Json.stringField(lock, "runtimeVersion")))
+        // Full lowercase hexadecimal source revision.
+        Assertions.require(isLowerHex(Json.stringField(lock, "sourceRevision"), 40))
         // Platform.
         Assertions.require(Json.stringField(lock, "platform") == "linux/amd64")
+        builder: Json.stringField(lock, "builderImage")
+        // Builder, runtime base and unpack images are digest pinned.
+        Assertions.require(isDigestPinned(builder))
+        Assertions.require(isDigestPinned(Json.stringField(lock, "baseImage")))
+        Assertions.require(isDigestPinned(Json.stringField(lock, "unpackImage")))
+        // Expected builder repository.
+        Assertions.require(Text.startsWith(builder, "ghcr.io/guillermomolina/protos-ci@sha256:"))
+    }),
+    Test("publication workflow is automatic and lock driven", (environment) => {
+        fs: environment.filesystem
+        workflow: R.readText(fs, ".github/workflows/publish-image.yml")
+        lock: R.readJson(fs, "protos-runtime.lock.json")
+        // Automatic publication after pushes to the protos branch.
+        Assertions.require(Text.contains(workflow, "push:"))
+        Assertions.require(Text.contains(workflow, "- protos"))
+        // Manual invocation remains, with no required inputs.
+        Assertions.require(Text.contains(workflow, "workflow_dispatch:"))
+        Assertions.require(!Text.contains(workflow, "inputs:"))
+        Assertions.require(!Text.contains(workflow, "required: true"))
+        // Obsolete publication approval variable removed.
+        Assertions.require(!Text.contains(workflow, "WEB016E_PUBLICATION_APPROVED"))
+        // Repository-scoped token only; no repository write.
+        Assertions.require(Text.contains(workflow, "packages: write"))
+        Assertions.require(Text.contains(workflow, "contents: read"))
+        Assertions.require(!Text.contains(workflow, "contents: write"))
+        Assertions.require(!Text.contains(workflow, "secrets."))
+        // Lock-selected values are not duplicated in the workflow.
+        for(name in Array("runtimeVersion", "sourceRevision", "builderImage", "baseImage", "unpackImage")) {
+            Assertions.require(!Text.contains(workflow, Json.stringField(lock, name)))
+        }
+    }),
+    Test("workflow checks out the exact locked Protos revision", (environment) => {
+        workflow: R.readText(environment.filesystem, ".github/workflows/publish-image.yml")
+        // Separate public Protos checkout at the validated lock revision.
+        Assertions.require(Text.contains(workflow, "repository: guillermomolina/protos"))
+        Assertions.require(Text.contains(workflow, "ref: ${{ steps.lock.outputs.revision }}"))
+        Assertions.require(Text.contains(workflow, "path: .ci-protos"))
+        Assertions.require(Text.contains(workflow, "persist-credentials: false"))
+        // Checkout identity and cleanliness verified.
+        Assertions.require(Text.contains(workflow, "rev-parse HEAD"))
+        Assertions.require(Text.contains(workflow, "--untracked-files=all"))
+        // Only the Protos checkout mounted; safe directory is scoped.
+        Assertions.require(Text.contains(workflow, ".ci-protos:/workspaces/protos"))
+        Assertions.require(Text.contains(workflow, "safe.directory /workspaces/protos"))
+        Assertions.require(!Text.contains(workflow, "safe.directory '*'"))
+        Assertions.require(!Text.contains(workflow, "docker.sock"))
+    }),
+    Test("workflow uses the existing Native distribution builder", (environment) => {
+        workflow: R.readText(environment.filesystem, ".github/workflows/publish-image.yml")
+        // Canonical Native build sequence.
+        Assertions.require(Text.contains(workflow, "mvn -q clean"))
+        Assertions.require(Text.contains(workflow, "make build-native"))
+        Assertions.require(Text.contains(workflow, "python3 dist/build_native.py"))
+        // No release download, artifact set or product test targets.
+        Assertions.require(!Text.contains(workflow, "releases/download"))
+        Assertions.require(!Text.contains(workflow, "make artifacts"))
+        Assertions.require(!Text.contains(workflow, "make test"))
+        // External archive checksum verified and its result exposed.
+        Assertions.require(Text.contains(workflow, "sha256sum -c \"$archive.sha256\""))
+        Assertions.require(Text.contains(workflow, "dist-input/protos-native.zip"))
+        // Development SNAPSHOT identity required of the built archive.
+        Assertions.require(Text.contains(workflow, "artifact_kind=development-native-distribution"))
+        Assertions.require(Text.contains(workflow, "public_release=false"))
+        Assertions.require(Text.contains(workflow, "source_revision=${REVISION}"))
+    }),
+    Test("image admits SNAPSHOT and public archive metadata", (environment) => {
+        fs: environment.filesystem
+        dockerfile: R.readText(fs, "Dockerfile")
+        // Obsolete SNAPSHOT rejection removed.
+        Assertions.require(!Text.contains(dockerfile, "A development SNAPSHOT is not a release"))
+        // Mutually exclusive metadata admissions.
+        Assertions.require(Text.contains(dockerfile, "kind=development-native-distribution"))
+        Assertions.require(Text.contains(dockerfile, "public_release=false"))
+        Assertions.require(Text.contains(dockerfile, "kind=public-prerelease"))
+        Assertions.require(Text.contains(dockerfile, "public_release=true"))
+        Assertions.require(Text.contains(dockerfile, "release_tag=v${NATIVE_DIST_VERSION}"))
+        Assertions.require(Text.contains(dockerfile, "artifact_kind=${kind}\" \"$bundle/RUNTIME.txt\""))
+        // Native source revision verified and labelled.
+        Assertions.require(Text.contains(dockerfile, "source_revision=${NATIVE_DIST_SOURCE_REVISION}"))
+        Assertions.require(Text.contains(dockerfile, "io.protoslang.native.source-revision"))
+        Assertions.require(Text.contains(dockerfile, "sha256sum -c SHA256SUMS"))
+        // The compose build requires the same revision input.
+        Assertions.require(Text.contains(R.readText(fs, "compose.yaml"), "NATIVE_DIST_SOURCE_REVISION"))
+    }),
+    Test("workflow publishes and verifies an immutable reference", (environment) => {
+        workflow: R.readText(environment.filesystem, ".github/workflows/publish-image.yml")
+        // Revision passed to the image build.
+        Assertions.require(Text.contains(workflow, "NATIVE_DIST_SOURCE_REVISION=${{ steps.lock.outputs.revision }}"))
+        // Immutable manifest digest reference reported.
+        Assertions.require(Text.contains(workflow, "${IMAGE_NAME}@${DIGEST}"))
+        Assertions.require(Text.contains(workflow, "GITHUB_STEP_SUMMARY"))
+        // Full commit SHA discovery tag only; no latest.
+        Assertions.require(Text.contains(workflow, "type=sha,format=long,prefix=sha-"))
+        Assertions.require(Text.contains(workflow, "latest=false"))
+        Assertions.require(!Text.contains(workflow, "value=latest"))
+        // Anonymous registry verification of platform and Native labels.
+        Assertions.require(Text.contains(workflow, "docker logout ghcr.io"))
+        Assertions.require(Text.contains(workflow, "{{.Os}}/{{.Architecture}}"))
+        Assertions.require(Text.contains(workflow, "label io.protoslang.native.source-revision"))
+        Assertions.require(Text.contains(workflow, "label io.protoslang.native.version"))
+        Assertions.require(Text.contains(workflow, "label io.protoslang.native.sha256"))
+    }),
+    Test("workflow performs no deployment", (environment) => {
+        workflow: R.readText(environment.filesystem, ".github/workflows/publish-image.yml")
+        for(forbidden in Array("mafalda", "ssh ", "scp ", "rsync", "kubectl", "docker compose", "docker-compose", "DEPLOY_")) {
+            // No remote host or automatic deployment mechanism.
+            Assertions.require(!Text.contains(workflow, forbidden))
+        }
+    }),
+    Test("build inputs are excluded from Git and admitted to the image context", (environment) => {
+        fs: environment.filesystem
+        dockerignore: R.lines(R.readText(fs, ".dockerignore"))
+        gitignore: R.lines(R.readText(fs, ".gitignore"))
+        // Temporary Protos checkout excluded from the Docker context.
+        Assertions.require(Arrays.contains(dockerignore, ".ci-protos"))
+        // Temporary Protos checkout excluded from Git.
+        Assertions.require(Arrays.contains(gitignore, "/.ci-protos/"))
+        // Generated distribution inputs remain excluded from Git.
+        Assertions.require(Arrays.contains(gitignore, "/dist-input/"))
+        // The Native ZIP remains admitted to the Docker context.
+        for(line in dockerignore) {
+            Assertions.require(!Text.contains(line, "dist-input"))
+        }
     }),
     Test("application modules exist", (environment) => {
         for(name in applicationModules) {

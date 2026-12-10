@@ -15,3 +15,5 @@ tests/support
 tests/fixtures
 __pycache__
 *.pyc
+# Temporary Protos source checkout used by the image workflow.
+.ci-protos
