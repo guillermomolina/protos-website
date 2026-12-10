@@ -208,11 +208,14 @@ make: (capabilities, handlerRef, output) => {
                 status: "ok"
                 state: "stale"
                 payload: entry.payload
+                generation: entry.generation
                 label: "STALE"
             }
         }
 
-        // Answers { status: "ok", state, payload, label } or unavailable.
+        // Answers { status: "ok", state, payload, generation, label }
+        // or unavailable. The generation belongs to the returned payload,
+        // never merely to the latest refresh that was started.
         // descriptor: loader input for source keys (null otherwise).
         obtain: (key, descriptor) => {
             cache: this.cacheFor(key)
@@ -222,6 +225,7 @@ make: (capabilities, handlerRef, output) => {
                     status: "ok"
                     state: "fresh"
                     payload: found.entry.payload
+                    generation: found.entry.generation
                     label: "HIT"
                 }
             }
@@ -253,6 +257,7 @@ make: (capabilities, handlerRef, output) => {
                     status: "ok"
                     state: "fresh"
                     payload: outcome.payload
+                    generation: work.generation
                     label: "MISS"
                 }
             }
@@ -562,6 +567,7 @@ make: (capabilities, handlerRef, output) => {
                 status: "ok"
                 state: result.state
                 label: result.label
+                generation: result.generation
                 data: result.payload
             }
         }

@@ -74,6 +74,7 @@ makeCache: (name, maxBytes, maxEntries) => {
             this.entries[key] = {
                 key: key
                 identity: identity
+                generation: generation
                 payload: payload
                 cost: cost
                 refreshedAt: now

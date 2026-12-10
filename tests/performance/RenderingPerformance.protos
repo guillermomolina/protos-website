@@ -18,6 +18,8 @@ Catalog: import("../../Site/Catalog.protos")
 Documents: import("../../Site/Documents.protos")
 Pages: import("../../Site/Pages.protos")
 Render: import("../../Site/Render.protos")
+Routes: import("../../Site/Routes.protos")
+Http: import("../../Site/Http.protos")
 Fixtures: import("./Fixtures.protos")
 M: import("./Measurement.protos")
 
@@ -177,6 +179,80 @@ tests: [
         again: Render.page(shell, Pages.catalogPage(catalog, "fresh", "all", null))
         Assertions.require(again.ok)
         Assertions.require(contentIdentity(again.bytes) == contentIdentity(allPage.result.bytes))
+    }),
+    Test("rendering: routed homepage and editorial cache reuse", (environment) => {
+        worker: Routes.makeWorker(null)
+        fixture: Fixtures.smallMarkdown()
+        content: Map()
+        content["learn"] = fixture.body
+
+        worker.site = {
+            shell: shell
+            content: content
+        }
+
+        catalog: Fixtures.markdownCatalog(
+            revision, Encoding.UTF8.encode(fixture.body).size()
+        )
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^null }
+            if(operation == "catalog") {
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    snapshot: null
+                    catalog: catalog
+                    state: "fresh"
+                }
+            }
+            Error { message: "Unexpected performance fixture operation" }.signal()
+        }
+
+        worker.homeReplies = () => {
+            Array(
+                { status: "unavailable" },
+                { status: "unavailable" },
+                { status: "unavailable" },
+                { status: "unavailable" }
+            )
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+
+        for(item in Array(
+            Array("/", "home"),
+            Array("/learn/", "editorial")
+        )) {
+            request: {
+                method: "GET"
+                target: Encoding.UTF8.encode(item[0])
+                headers: Array()
+                body: null
+            }
+
+            count: worker.pages.size()
+            first: M.time(environment, () => { dispatch(request) })
+            second: M.time(environment, () => { dispatch(request) })
+
+            Assertions.require(first.result.status == 200)
+            Assertions.require(second.result.status == 200)
+            Assertions.require(worker.pages.size() == count + 1)
+
+            Assertions.require(
+                Text.decodeExact(first.result.body) ==
+                    Text.decodeExact(second.result.body)
+            )
+            Assertions.require(
+                Http.headerValue(first.result.headers, "ETag") ==
+                    Http.headerValue(second.result.headers, "ETag")
+            )
+
+            M.report(environment, item[1] + "_render_miss", first.elapsed)
+            M.report(environment, item[1] + "_render_hit", second.elapsed)
+            M.dimension(environment, item[1] + "_page_bytes",
+                first.result.body.size())
+        }
     }),
     Test("rendering: complete Markdown document pipeline", (environment) => {
         workload: documentWorkload()

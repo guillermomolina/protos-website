@@ -94,7 +94,7 @@ fixtureService: () => {
     service
 }
 
-fixtureDispatcher: (service) => {
+fixtureWorker: (service) => {
     worker: Routes.makeWorker(null)
     worker.homeReplies = () => {
         Array(
@@ -114,7 +114,11 @@ fixtureDispatcher: (service) => {
         }
         service.simple(operation)
     }
-    Routes.makeDispatcher(worker)
+    worker
+}
+
+fixtureDispatcher: (service) => {
+    Routes.makeDispatcher(fixtureWorker(service))
 }
 
 requestFor: (path) => {
@@ -124,6 +128,45 @@ requestFor: (path) => {
         headers: Array()
         body: null
     }
+}
+
+// A miss admits exactly one representation; repeated and conditional
+// requests only touch the existing entry.
+requireCachedPage: (worker, dispatch, path) => {
+    count: worker.pages.size()
+    first: dispatch(requestFor(path))
+    Assertions.require(first.status == 200)
+    Assertions.require(worker.pages.size() == count + 1)
+
+    tag: Http.headerValue(first.headers, "ETag")
+    Assertions.require(tag == Http.etag(Text.sha256Hex(first.body)))
+
+    counter: worker.pages.useCounter
+    second: dispatch(requestFor(path))
+    Assertions.require(second.status == 200)
+    Assertions.require(worker.pages.size() == count + 1)
+    Assertions.require(worker.pages.useCounter == counter + 1)
+    Assertions.require(Http.headerValue(second.headers, "ETag") == tag)
+    Assertions.require(
+        Text.decodeExact(second.body) == Text.decodeExact(first.body)
+    )
+
+    conditional: requestFor(path)
+    conditional.headers = Array(Http.header("If-None-Match", tag))
+
+    counter = worker.pages.useCounter
+    response: dispatch(conditional)
+    Assertions.require(response.status == 304)
+    Assertions.require(response.body == null)
+    Assertions.require(worker.pages.useCounter == counter + 1)
+
+    head: requestFor(path)
+    head.method = "HEAD"
+    head.headers = Array(Http.header("If-None-Match", tag))
+
+    Assertions.require(dispatch(head).status == 304)
+    Assertions.require(worker.pages.size() == count + 1)
+    first
 }
 
 tests: [
@@ -806,6 +849,377 @@ tests: [
         publicationAvailable = false
         // Index independent.
         Assertions.require(dispatch(requestFor("/sitemap-index.xml")).status == 200)
+    }),
+    Test("live replies carry the generation of their actual payload", () => {
+        service: fixtureService()
+
+        first: service.announcements()
+        Assertions.require(first.status == "ok")
+        Assertions.require(first.label == "HIT")
+        Assertions.require(
+            first.generation ==
+                service.metadata.lookup("news", 0).entry.generation
+        )
+
+        service.metadata.invalidate("news")
+        second: service.metadata.nextGeneration("news")
+
+        service.inFlight.begin("news", second, {
+            value: () => { service.runRefresh("news", second) }
+        })
+
+        refreshed: service.announcements()
+        Assertions.require(refreshed.label == "MISS")
+        Assertions.require(refreshed.generation == second)
+        Assertions.require(second != first.generation)
+
+        service.metadata.invalidate("news")
+        failed: service.metadata.nextGeneration("news")
+        service.load = (key, generation) => {
+            Service.loadFailure("fixture-failed")
+        }
+
+        service.inFlight.begin("news", failed, {
+            value: () => { service.runRefresh("news", failed) }
+        })
+
+        stale: service.announcements()
+        Assertions.require(stale.status == "ok")
+        Assertions.require(stale.state == "stale")
+        Assertions.require(stale.generation == second)
+
+        service.metadata.remove("news")
+        unavailable: service.announcements()
+        Assertions.require(unavailable.status != "ok")
+
+        recovered: service.metadata.nextGeneration("news")
+        Assertions.require(
+            service.metadata.insert("news", recovered, "news",
+                first.data, 1, 0, 1000000000, 2000000000)
+        )
+        service.backoff.clear("news")
+        Assertions.require(service.announcements().generation == recovered)
+    }),
+    Test("superseded live refresh returns the retained generation", () => {
+        service: fixtureService()
+        old: service.announcements()
+
+        service.metadata.invalidate("news")
+        pending: service.metadata.nextGeneration("news")
+        newest: pending
+
+        service.inFlight.begin("news", pending, {
+            value: () => {
+                newest = service.metadata.nextGeneration("news")
+                Assertions.require(
+                    service.metadata.insert("news", newest, "news",
+                        Array(), 1, 0, 1000000000, 2000000000)
+                )
+                {
+                    ok: true
+                    payload: old.data
+                }
+            }
+        })
+
+        result: service.announcements()
+        Assertions.require(result.status == "ok")
+        Assertions.require(result.state == "stale")
+        Assertions.require(result.generation == newest)
+        Assertions.require(result.generation != pending)
+        Assertions.require(result.data.size() == 0)
+    }),
+    Test("HTML page cache defers model construction", () => {
+        worker: Routes.makeWorker(null)
+        site: fixtureService().site()
+        calls: 0
+
+        model: () => {
+            calls = calls + 1
+            Pages.error(404, "/fixture/")
+        }
+
+        key: Routes.htmlKey(Array("fixture", "a:b", "c"))
+
+        Assertions.require(
+            key != Routes.htmlKey(Array("fixture", "a", "b:c"))
+        )
+        Assertions.require(
+            Routes.htmlKey(Array("fixture", null)) !=
+                Routes.htmlKey(Array("fixture", ""))
+        )
+
+        first: Routes.cachedHtmlPage(
+            worker, requestFor("/fixture/"), site, key, model
+        )
+        Assertions.require(first.status == 200)
+        Assertions.require(calls == 1)
+
+        second: Routes.cachedHtmlPage(
+            worker, requestFor("/fixture/"), site, key, model
+        )
+        Assertions.require(second.status == 200)
+        Assertions.require(calls == 1)
+        Assertions.require(
+            Http.headerValue(first.headers, "ETag") ==
+                Http.headerValue(second.headers, "ETag")
+        )
+
+        conditional: requestFor("/fixture/")
+        conditional.headers = Array(
+            Http.header("If-None-Match",
+                Http.headerValue(first.headers, "ETag"))
+        )
+
+        third: Routes.cachedHtmlPage(
+            worker, conditional, site, key, model
+        )
+        Assertions.require(third.status == 304)
+        Assertions.require(calls == 1)
+    }),
+    Test("homepage and news reuse admitted live generations", () => {
+        service: fixtureService()
+        worker: fixtureWorker(service)
+        dispatch: Routes.makeDispatcher(worker)
+
+        home: requireCachedPage(worker, dispatch, "/")
+        news: requireCachedPage(worker, dispatch, "/community/news/")
+
+        initialCount: worker.pages.size()
+        campaign: dispatch(requestFor("/?utm_source=reddit"))
+        Assertions.require(campaign.status == 200)
+        Assertions.require(worker.pages.size() == initialCount)
+        Assertions.require(
+            Http.headerValue(campaign.headers, "ETag") ==
+                Http.headerValue(home.headers, "ETag")
+        )
+
+        // Each live feed independently changes the homepage identity.
+        for(key in Array("release", "news", "issues", "actions")) {
+            before: service.metadata.lookup(key, 0).entry
+            generation: service.metadata.nextGeneration(key)
+
+            payload: if(key == "release") {
+                Releases.normalize(Json.parseBytes(
+                    Support.utf8("[" + F.releaseJson(
+                        before.payload.version,
+                        "2026-12-02T00:00:00Z", true) + "]"),
+                    524288))
+            } else { Array() }
+
+            if(key == "release") {
+                Assertions.require(payload.tag == before.payload.tag)
+                Assertions.require(
+                    payload.publishedAt != before.payload.publishedAt
+                )
+            }
+
+            Assertions.require(
+                service.metadata.insert(key, generation,
+                    before.identity, payload, 1, 0,
+                    1000000000, 2000000000)
+            )
+
+            requireCachedPage(worker, dispatch, "/")
+
+            if(key == "news") {
+                changed: requireCachedPage(
+                    worker, dispatch, "/community/news/"
+                )
+                Assertions.require(
+                    Http.headerValue(changed.headers, "ETag") !=
+                        Http.headerValue(news.headers, "ETag")
+                )
+            }
+        }
+
+        // Failed refresh retains the admitted generation, but stale
+        // representation identity differs from fresh.
+        service.metadata.invalidate("news")
+        service.backoff.set("news", 0, 1000000000)
+
+        requireCachedPage(worker, dispatch, "/")
+        staleNews: requireCachedPage(
+            worker, dispatch, "/community/news/"
+        )
+
+        service.metadata.remove("news")
+        requireCachedPage(worker, dispatch, "/")
+        unavailableNews: requireCachedPage(
+            worker, dispatch, "/community/news/"
+        )
+
+        Assertions.require(
+            Http.headerValue(staleNews.headers, "ETag") !=
+                Http.headerValue(unavailableNews.headers, "ETag")
+        )
+
+        generation: service.metadata.nextGeneration("news")
+        Assertions.require(
+            service.metadata.insert("news", generation, "news",
+                Announcements.normalize(F.atom).entries,
+                1, 0, 1000000000, 2000000000)
+        )
+        service.backoff.clear("news")
+
+        requireCachedPage(worker, dispatch, "/")
+        recovered: requireCachedPage(
+            worker, dispatch, "/community/news/"
+        )
+
+        Assertions.require(
+            Http.headerValue(recovered.headers, "ETag") ==
+                Http.headerValue(news.headers, "ETag")
+        )
+    }),
+    Test("editorial directory and API pages reuse exact identities", () => {
+        service: fixtureService()
+        service.prepared.content["learn"] =
+            "# Learn\n\nEditorial fixture."
+        service.prepared.content["community"] =
+            "# Community\n\nCommunity fixture."
+
+        worker: fixtureWorker(service)
+
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+
+        sourceTree: Text.decodeExact(F.tree)
+        tree: Support.utf8(
+            Text.slice(sourceTree, 0, sourceTree.size() - 2) +
+            ",{\"path\":\"protos/lib/uri/module.protos\"," +
+            "\"type\":\"blob\",\"mode\":\"100644\",\"sha\":\"" +
+            F.blobSha + "\",\"size\":20}]}"
+        )
+
+        admitted: Catalog.admitTree(snapshot, tree)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        fixture: F.d064()
+        publicationLock: fixture.lock
+        model: D064.model(publicationLock,
+            Json.parseBytes(fixture.document, 2097152))
+
+        catalogAvailable: false
+        publicationAvailable: true
+        catalogState: "fresh"
+        publicationState: "fresh"
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "catalog") {
+                if(!catalogAvailable) {
+                    ^{ status: "unavailable" }
+                }
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    snapshot: snapshot
+                    catalog: catalog
+                    state: catalogState
+                }
+            }
+            if(operation == "publishedApi") {
+                if(!publicationAvailable) {
+                    ^{ status: "unavailable" }
+                }
+                ^{
+                    status: "ok"
+                    unchanged: false
+                    lock: publicationLock
+                    model: model
+                    state: publicationState
+                }
+            }
+            if(operation == "asset") {
+                ^service.asset(arguments[0])
+            }
+            if(operation == "site") {
+                ^service.site()
+            }
+            Error {
+                message: "Unexpected cache fixture operation: " + operation
+            }.signal()
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+
+        requireCachedPage(worker, dispatch, "/learn/")
+
+        catalogAvailable = true
+        requireCachedPage(worker, dispatch, "/learn/")
+        requireCachedPage(worker, dispatch, "/community/")
+
+        sourcePath: "/reference/standard-library/source/"
+        directoryPath: sourcePath + "uri/"
+        apiPath: "/reference/standard-library/api/"
+        modulePath: apiPath + "uri/"
+
+        requireCachedPage(worker, dispatch, sourcePath)
+        requireCachedPage(worker, dispatch, directoryPath)
+        requireCachedPage(worker, dispatch, apiPath)
+        requireCachedPage(worker, dispatch, modulePath)
+
+        catalogState = "stale"
+
+        requireCachedPage(worker, dispatch, sourcePath)
+        requireCachedPage(worker, dispatch, directoryPath)
+        requireCachedPage(worker, dispatch, "/learn/")
+        requireCachedPage(worker, dispatch, modulePath)
+
+        // The API index depends on the main revision, not on catalog state.
+        count: worker.pages.size()
+        Assertions.require(dispatch(requestFor(apiPath)).status == 200)
+        Assertions.require(worker.pages.size() == count)
+
+        // A new main revision selects new representations even if the
+        // admitted tree is unchanged.
+        snapshot = {
+            revision: Support.repeat("e", 40)
+            treeSha: F.treeSha
+        }
+
+        catalog = Catalog.admitTree(snapshot, tree).catalog
+        catalogState = "fresh"
+
+        requireCachedPage(worker, dispatch, "/learn/")
+        requireCachedPage(worker, dispatch, sourcePath)
+        requireCachedPage(worker, dispatch, directoryPath)
+        requireCachedPage(worker, dispatch, apiPath)
+        requireCachedPage(worker, dispatch, modulePath)
+
+        publicationState = "stale"
+
+        requireCachedPage(worker, dispatch, apiPath)
+        requireCachedPage(worker, dispatch, modulePath)
+
+        // A different manifest identity may reference identical content.
+        publicationLock = F.lockFor(
+            Support.utf8(Text.decodeExact(fixture.manifest) + " "),
+            fixture.contentHex
+        )
+
+        requireCachedPage(worker, dispatch, apiPath)
+        requireCachedPage(worker, dispatch, modulePath)
+
+        // Arbitrary filters and error responses are not retained.
+        count = worker.pages.size()
+
+        Assertions.require(
+            dispatch(requestFor("/docs/live/?family=spec&filter=title")).status == 200
+        )
+        Assertions.require(
+            dispatch(requestFor("/definitely-missing/")).status == 404
+        )
+        Assertions.require(
+            dispatch(requestFor("/?branch=dev")).status == 400
+        )
+
+        publicationAvailable = false
+        Assertions.require(dispatch(requestFor(apiPath)).status == 503)
+
+        Assertions.require(worker.pages.size() == count)
     }),
     Test("cached representation reuses bytes and validator", () => {
         worker: Routes.makeWorker(null)

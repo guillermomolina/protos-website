@@ -199,6 +199,47 @@ cachedRepresentation: (worker, request, key, identity, contentType, produce) => 
         payload.bytes, Array(Array("ETag", Http.latin1(payload.tag))))
 }
 
+// Length-prefixed components preserve distinct representation identities,
+// including absent components and arbitrary admitted path characters.
+htmlKey: (parts) => {
+    "html:" + Text.join(Arrays.map(parts, (part) => {
+        if(part == null) {
+            "-"
+        } else {
+            Text.decimal(part.size()) + ":" + part
+        }
+    }), "")
+}
+
+// Live data generations describe the actual successfully returned payload.
+// Availability and freshness remain part of the representation identity.
+liveIdentity: (reply) => {
+    if(reply.status != "ok") { ^null }
+    reply.state + ":" + Text.decimal(reply.generation)
+}
+
+catalogRevision: (worker) => {
+    if(worker.catalog == null) { ^null }
+    worker.catalog.revision
+}
+
+currentMainRevision: (worker) => {
+    if(worker.snapshot == null) { ^null }
+    worker.snapshot.revision
+}
+
+// All RootActor calls precede this function. Model construction,
+// serialization and validator generation happen only on a cache miss.
+cachedHtmlPage: (worker, request, site, key, produceModel) => {
+    if(site == null) { ^Http.plainError(503, "Service starting") }
+
+    cachedRepresentation(worker, request, key, key,
+        Http.contentTypes["html"], () => {
+            rendered: Render.page(site.shell, produceModel())
+            if(rendered.ok) { rendered.bytes } else { null }
+        })
+}
+
 cachedCatalogPage: (worker, request, familyName) => {
     site: worker.siteData()
     if(site == null) {
@@ -336,30 +377,60 @@ documentPage: (worker, request, path) => {
 // Historical and variable-depth routes
 
 directoryPage: (worker, request, path, directory) => {
+    site: worker.siteData()
     if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, path) }
-    if(Catalog.entriesUnder(worker.catalog, directory).size() == 0) { ^errorPage(worker, request, 404, path) }
-    title: if(Text.startsWith(directory, "protos/tutorials/")) {
-        "Tutorial: " + Text.slice(directory, 17, directory.size())
-    } else {
-        "Standard Library source: " + Text.slice(directory, 11, directory.size())
+
+    catalog: worker.catalog
+    state: worker.catalogState
+    if(Catalog.entriesUnder(catalog, directory).size() == 0) {
+        ^errorPage(worker, request, 404, path)
     }
-    description: "Admitted sources under " + directory + " at the captured commit, in deterministic path order."
-    htmlPage(worker, request, 200, Pages.directoryIndex(worker.catalog, worker.catalogState, title, description, path, directory))
+
+    key: htmlKey(Array("directory", path, directory,
+        catalog.revision, state))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        title: if(Text.startsWith(directory, "protos/tutorials/")) {
+            "Tutorial: " + Text.slice(directory, 17, directory.size())
+        } else {
+            "Standard Library source: " + Text.slice(directory, 11, directory.size())
+        }
+        description: "Admitted sources under " + directory + " at the captured commit, in deterministic path order."
+
+        Pages.directoryIndex(catalog, state, title,
+            description, path, directory)
+    })
 }
 
 apiModulePage: (worker, request, path, identity) => {
+    site: worker.siteData()
     reply: worker.refreshD064()
     if(reply == null) { ^errorPage(worker, request, 503, path) }
+
+    // Capture the publication before another RootActor request can suspend.
+    model: worker.d064Model
+    digest: worker.d064Digest
+    state: reply.state
+
     worker.refreshCatalog()
-    module: D064.moduleNamed(worker.d064Model, identity)
+
+    module: D064.moduleNamed(model, identity)
     if(module == null) { ^errorPage(worker, request, 404, path) }
-    mainRevision: if(worker.snapshot == null) { null } else { worker.snapshot.revision }
+
+    mainRevision: currentMainRevision(worker)
+    revision: catalogRevision(worker)
     catalog: if(worker.catalog == null) {
         {
             entries: Array()
         }
     } else { worker.catalog }
-    htmlPage(worker, request, 200, Pages.apiModule(worker.d064Model, reply.state, module, mainRevision, catalog))
+
+    key: htmlKey(Array("api-module", path, identity,
+        digest, state, mainRevision, revision, worker.catalogState))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        Pages.apiModule(model, state, module, mainRevision, catalog)
+    })
 }
 
 historical: (worker, request, path) => {
@@ -432,14 +503,26 @@ collectHomeReplies: (request) => {
 
 homePage: (worker, request) => {
     replies: worker.homeReplies()
-    releaseReply: replies[0]
-    live: {
-        release: if(releaseReply.status == "ok") { releaseReply.data } else { null }
-        news: optionalFeed(replies[1])
-        issues: optionalFeed(replies[2])
-        actions: optionalFeed(replies[3])
-    }
-    htmlPage(worker, request, 200, Pages.home(live))
+    site: worker.siteData()
+
+    key: htmlKey(Array("home",
+        liveIdentity(replies[0]),
+        liveIdentity(replies[1]),
+        liveIdentity(replies[2]),
+        liveIdentity(replies[3])))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        releaseReply: replies[0]
+        live: {
+            release: if(releaseReply.status == "ok") {
+                releaseReply.data
+            } else { null }
+            news: optionalFeed(replies[1])
+            issues: optionalFeed(replies[2])
+            actions: optionalFeed(replies[3])
+        }
+        Pages.home(live)
+    })
 }
 
 editorialPage: (worker, request, path) => {
@@ -451,8 +534,18 @@ editorialPage: (worker, request, path) => {
             entries: Array()
         }
     } else { worker.catalog }
-    revision: if(worker.catalog == null) { "main" } else { worker.catalog.revision }
-    htmlPage(worker, request, 200, Pages.editorial(site.content[editorialRoutes[path]], path, catalog, revision))
+    capturedRevision: catalogRevision(worker)
+    revision: if(capturedRevision == null) {
+        "main"
+    } else { capturedRevision }
+
+    key: htmlKey(Array("editorial", path,
+        capturedRevision, worker.catalogState))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        Pages.editorial(site.content[editorialRoutes[path]],
+            path, catalog, revision)
+    })
 }
 
 // Campaign attribution never participates in page selection.
@@ -541,20 +634,47 @@ apiSitemapPage: (worker, request) => {
 }
 
 apiIndexPage: (worker, request) => {
+    site: worker.siteData()
     reply: worker.refreshD064()
     if(reply == null) { ^errorPage(worker, request, 503, apiPrefix) }
+
+    model: worker.d064Model
+    digest: worker.d064Digest
+    state: reply.state
+
     worker.refreshCatalog()
-    mainRevision: if(worker.snapshot == null) { null } else { worker.snapshot.revision }
-    htmlPage(worker, request, 200, Pages.apiIndex(worker.d064Model, reply.state, mainRevision))
+    mainRevision: currentMainRevision(worker)
+
+    key: htmlKey(Array("api-index", digest, state, mainRevision))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        Pages.apiIndex(model, state, mainRevision)
+    })
 }
 
 sourceIndexPage: (worker, request) => {
-    if(!worker.refreshCatalog()) { ^errorPage(worker, request, 503, sourcePrefix) }
-    htmlPage(worker, request, 200, Pages.sourceIndex(worker.catalog, worker.catalogState))
+    site: worker.siteData()
+    if(!worker.refreshCatalog()) {
+        ^errorPage(worker, request, 503, sourcePrefix)
+    }
+
+    catalog: worker.catalog
+    state: worker.catalogState
+    key: htmlKey(Array("source-index", catalog.revision, state))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        Pages.sourceIndex(catalog, state)
+    })
 }
 
 newsPage: (worker, request) => {
-    htmlPage(worker, request, 200, Pages.news(optionalFeed(worker.call("announcements"))))
+    reply: worker.call("announcements")
+    site: worker.siteData()
+    key: htmlKey(Array("news", liveIdentity(reply)))
+
+    cachedHtmlPage(worker, request, site, key, () => {
+        Pages.news(optionalFeed(reply))
+    })
 }
 
 assetResponse: (worker, request, path) => {

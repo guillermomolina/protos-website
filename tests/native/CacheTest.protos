@@ -60,6 +60,55 @@ tests: [
         // Backoff expires.
         Assertions.require(!backoff.active("k", 4 * minute))
     }),
+    Test("retained generation follows admitted payload", () => {
+        cache: Cache.makeCache("t", 100, 4)
+
+        first: cache.nextGeneration("k")
+        Assertions.require(
+            cache.insert("k", first, "identity", "FIRST",
+                1, 0, minute, hour)
+        )
+
+        second: cache.nextGeneration("k")
+
+        retained: cache.lookup("k", 1).entry
+        Assertions.require(retained.generation == first)
+        Assertions.require(retained.payload == "FIRST")
+
+        Assertions.require(
+            !cache.insert("k", first, "identity", "OBSOLETE",
+                1, 1, minute, hour)
+        )
+
+        Assertions.require(
+            cache.lookup("k", 1).entry.generation == first
+        )
+
+        Assertions.require(
+            !cache.insert("k", second, "identity", "OVERSIZED",
+                101, 2, minute, hour)
+        )
+
+        Assertions.require(
+            cache.lookup("k", 2).entry.generation == first
+        )
+
+        Assertions.require(
+            cache.insert("k", second, "identity", "SECOND",
+                1, 2, minute, hour)
+        )
+
+        admitted: cache.lookup("k", 2).entry
+        Assertions.require(admitted.generation == second)
+        Assertions.require(admitted.payload == "SECOND")
+
+        cache.insert("ordinary", null, "identity", "VALUE",
+            1, 2, minute, hour)
+
+        Assertions.require(
+            cache.lookup("ordinary", 2).entry.generation == null
+        )
+    }),
     Test("obsolete generation cleanup", () => {
         cache: Cache.makeCache("t", 100, 4)
         first: cache.nextGeneration("k")

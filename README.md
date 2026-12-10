@@ -37,6 +37,18 @@ repository renders, navigates and serves it without maintaining a content fork.
   make outbound requests; they ask the RootActor with
   `ref.request("operation", ...).value()` and receive ordinary transferable
   data (never JSON-encoded messages, resources, Closures or Futures).
+- **Rendered representations** reuse the existing bounded Worker-local cache.
+  Home and news use the admitted generation of each contributing live reply
+  and its availability/freshness state. A failed or superseded refresh does
+  not give retained data a new identity. Editorial pages use the effective
+  catalog revision (including absence); directory and source indexes also
+  preserve the catalog state. Published API pages include the D064 manifest
+  digest, publication state and the development revision used for provenance
+  and links. Canonical documents, unfiltered catalog views and sitemaps keep
+  their existing representation identities. Freshness checks run before
+  representation lookup; a hit reuses the bytes and their SHA-256 ETag
+  without reconstructing the page model. Arbitrary search filters and error
+  responses are not admitted. Cache budgets and upstream policies are unchanged.
 - **Rendering** uses `std:markdown` (CommonMark 0.31.2 + GFM) and `std:html`.
   Raw HTML in sources stays inert text; images render as alternative text;
   links pass a strict destination policy. Constant shell markup lives in
