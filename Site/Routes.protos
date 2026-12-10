@@ -124,7 +124,8 @@ makeWorker: (data) => {
 
         // Captures the current catalog generation (fresh or admissible stale).
         refreshCatalog: (waitForMissing: true) => {
-            known: if(this.catalog == null) { null } else { this.catalog.revision }
+            captured: this.catalog
+            known: if(captured == null) { null } else { captured.revision }
             reply: this.call("catalog", known, waitForMissing)
             if(reply.status != "ok") {
                 this.catalog = null
@@ -132,23 +133,27 @@ makeWorker: (data) => {
                 this.catalogState = null
                 ^false
             }
-            if(!reply.unchanged) { this.catalog = reply.catalog }
+            this.catalog = if(reply.unchanged) {
+                captured
+            } else { reply.catalog }
             this.snapshot = reply.snapshot
             this.catalogState = reply.state
             true
         }
 
         refreshD064: () => {
-            reply: this.call("publishedApi", this.d064Digest, false)
+            capturedModel: this.d064Model
+            capturedDigest: this.d064Digest
+            reply: this.call("publishedApi", capturedDigest, false)
             if(reply.status != "ok") {
                 this.d064Model = null
                 this.d064Digest = null
                 ^null
             }
-            if(!reply.unchanged) {
-                this.d064Model = reply.model
-                this.d064Digest = reply.lock.d064ManifestDigest
-            }
+            this.d064Model = if(reply.unchanged) {
+                capturedModel
+            } else { reply.model }
+            this.d064Digest = reply.lock.d064ManifestDigest
             reply
         }
     }
@@ -176,28 +181,41 @@ htmlPage: (worker, request, status, model) => {
     htmlBytes(request, status, rendered.bytes)
 }
 
-// Cache the final representation and its content-derived validator.
-cachedRepresentation: (worker, request, key, identity, contentType, produce) => {
+// Cache final representation bytes. Only representations with an
+// HTTP validator pay its computation and storage cost.
+representationPayload: (worker, key, identity, withValidator, produce) => {
     cached: worker.pages.lookup(key, 0)
-    payload: null
 
     if(cached.state != "missing") {
-        payload = cached.entry.payload
-    } else {
-        bytes: produce()
-        if(bytes == null) {
-            ^Http.plainError(503, "Representation exceeds the page limit")
-        }
+        ^cached.entry.payload
+    }
 
-        tag: Http.etag(Text.sha256Hex(bytes))
-        payload = {
-            bytes: bytes
-            tag: tag
-        }
+    bytes: produce()
+    if(bytes == null) { ^null }
 
-        worker.pages.insert(key, null, identity, payload,
-            bytes.size() + tag.size(), 0,
-            9223372036854775807, 9223372036854775807)
+    tag: if(withValidator) {
+        Http.etag(Text.sha256Hex(bytes))
+    } else { null }
+
+    cost: bytes.size()
+    if(tag != null) { cost = cost + tag.size() }
+
+    payload: {
+        bytes: bytes
+        tag: tag
+    }
+
+    worker.pages.insert(key, null, identity, payload,
+        cost, 0, 9223372036854775807, 9223372036854775807)
+
+    payload
+}
+
+cachedRepresentation: (worker, request, key, identity, contentType, produce) => {
+    payload: representationPayload(worker, key, identity, true, produce)
+
+    if(payload == null) {
+        ^Http.plainError(503, "Representation exceeds the page limit")
     }
 
     if(Http.notModified(request, payload.tag)) {
@@ -210,8 +228,8 @@ cachedRepresentation: (worker, request, key, identity, contentType, produce) => 
 
 // Length-prefixed components preserve distinct representation identities,
 // including absent components and arbitrary admitted path characters.
-htmlKey: (parts) => {
-    "html:" + Text.join(Arrays.map(parts, (part) => {
+representationKey: (kind, parts) => {
+    kind + ":" + Text.join(Arrays.map(parts, (part) => {
         if(part == null) {
             "-"
         } else {
@@ -219,6 +237,9 @@ htmlKey: (parts) => {
         }
     }), "")
 }
+
+htmlKey: (parts) => { representationKey("html", parts) }
+jsonKey: (parts) => { representationKey("json", parts) }
 
 // Live data generations describe the actual successfully returned payload.
 // Availability and freshness remain part of the representation identity.
@@ -280,6 +301,11 @@ apiResponse: (status, bytes, cacheLabel, contentState) => {
     Http.json(status, bytes, Acc.finish(extra))
 }
 
+cachedApiResponse: (worker, key, cacheLabel, contentState, produce) => {
+    payload: representationPayload(worker, key, key, false, produce)
+    apiResponse(200, payload.bytes, cacheLabel, contentState)
+}
+
 apiNotAllowed: () => {
     Http.response(405, Http.contentTypes["json"], "no-store",
         Encoding.UTF8.encode("{\"schemaVersion\":1,\"state\":\"unavailable\"}"), Array(Array("Allow", Http.latin1("GET"))))
@@ -288,30 +314,50 @@ apiNotAllowed: () => {
 releaseApi: (worker) => {
     reply: worker.call("release")
     if(reply.status != "ok") { ^apiResponse(503, Releases.envelope("unavailable", null), null, "unavailable") }
-    apiResponse(200, Releases.envelope(reply.state, reply.data), reply.label, reply.state)
+    key: jsonKey(Array("release", liveIdentity(reply)))
+    cachedApiResponse(worker, key, reply.label, reply.state, () => {
+        Releases.envelope(reply.state, reply.data)
+    })
 }
 
 newsApi: (worker) => {
     reply: worker.call("announcements")
     if(reply.status != "ok") { ^apiResponse(503, Announcements.envelope("unavailable", Array()), null, "unavailable") }
-    apiResponse(200, Announcements.envelope(reply.state, reply.data), reply.label, reply.state)
+    key: jsonKey(Array("news", liveIdentity(reply)))
+    cachedApiResponse(worker, key, reply.label, reply.state, () => {
+        Announcements.envelope(reply.state, reply.data)
+    })
 }
 
 statusApi: (worker, kind) => {
     reply: worker.call(kind)
     if(reply.status != "ok") { ^apiResponse(503, ProjectStatus.envelope(kind, "unavailable", Array()), null, null) }
-    apiResponse(200, ProjectStatus.envelope(kind, reply.state, reply.data), reply.label, null)
+    key: jsonKey(Array(kind, liveIdentity(reply)))
+    cachedApiResponse(worker, key, reply.label, null, () => {
+        ProjectStatus.envelope(kind, reply.state, reply.data)
+    })
 }
 
 developmentApi: (worker) => {
     reply: worker.call("development")
     if(reply.status != "ok") { ^apiResponse(503, Catalog.developmentEnvelope("unavailable", null), null, null) }
-    apiResponse(200, Catalog.developmentEnvelope(reply.state, reply.snapshot), reply.label, null)
+    key: jsonKey(Array("development", reply.snapshot.revision, reply.state))
+    cachedApiResponse(worker, key, reply.label, null, () => {
+        Catalog.developmentEnvelope(reply.state, reply.snapshot)
+    })
 }
 
 catalogApi: (worker) => {
     if(!worker.refreshCatalog()) { ^apiResponse(503, Catalog.catalogEnvelope("unavailable", null, null), null, null) }
-    apiResponse(200, Catalog.catalogEnvelope(worker.catalogState, worker.snapshot, worker.catalog), null, null)
+    catalog: worker.catalog
+    snapshot: worker.snapshot
+    state: worker.catalogState
+
+    key: jsonKey(Array("catalog", snapshot.revision, state))
+
+    cachedApiResponse(worker, key, null, null, () => {
+        Catalog.catalogEnvelope(state, snapshot, catalog)
+    })
 }
 
 // Captured-generation document load with at most one generation retry. The
@@ -344,15 +390,54 @@ documentApi: (worker, admitted) => {
     loaded: loadDocument(worker, path)
     if(loaded.status == "not-found") { ^apiResponse(404, empty, null, null) }
     if(loaded.status != "ok") { ^apiResponse(503, empty, null, null) }
-    state: if(loaded.state == "stale" || worker.catalogState == "stale") { "stale" } else { "fresh" }
-    apiResponse(200, Documents.documentEnvelope(state, worker.snapshot, loaded.document), loaded.label, null)
+    document: loaded.document
+    snapshot: loaded.snapshot
+    state: if(loaded.state == "stale" || loaded.catalogState == "stale") {
+        "stale"
+    } else { "fresh" }
+
+    key: jsonKey(Array("document", document.revision,
+        document.path, document.blobSha, state))
+
+    cachedApiResponse(worker, key, loaded.label, null, () => {
+        Documents.documentEnvelope(state, snapshot, document)
+    })
 }
 
 d064Api: (worker, admitted) => {
     if(admitted.hasQuery) { ^apiResponse(400, D064.envelope("unavailable", null, null), null, null) }
-    reply: worker.call("publishedApi", worker.d064Digest, true)
-    if(reply.status != "ok") { ^apiResponse(503, D064.envelope("unavailable", null, null), null, null) }
-    apiResponse(200, reply.envelope, "INDEX=" + reply.label + ";DOCUMENT=" + reply.label, null)
+    reply: worker.refreshD064()
+    if(reply == null) {
+        ^apiResponse(503, D064.envelope("unavailable", null, null), null, null)
+    }
+
+    digest: reply.lock.d064ManifestDigest
+    key: jsonKey(Array("d064", digest, reply.state))
+    cached: worker.pages.lookup(key, 0)
+
+    if(cached.state != "missing") {
+        ^apiResponse(200, cached.entry.payload.bytes,
+            "INDEX=" + reply.label + ";DOCUMENT=" + reply.label, null)
+    }
+
+    // Only a representation miss needs the authenticated document.
+    // Its state or identity may change during this request.
+    loaded: worker.call("publishedApi", digest, true)
+    if(loaded.status != "ok") {
+        ^apiResponse(503, D064.envelope("unavailable", null, null), null, null)
+    }
+
+    actualKey: jsonKey(Array("d064",
+        loaded.lock.d064ManifestDigest, loaded.state))
+
+    label: if(key == actualKey && reply.label == "MISS") {
+        reply.label
+    } else { loaded.label }
+
+    cachedApiResponse(worker, actualKey,
+        "INDEX=" + label + ";DOCUMENT=" + label, null, () => {
+            D064.envelope(loaded.state, loaded.lock, loaded.root)
+        })
 }
 
 // ---------------------------------------------------------------------------

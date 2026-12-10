@@ -46,9 +46,17 @@ repository renders, navigates and serves it without maintaining a content fork.
   digest, publication state and the development revision used for provenance
   and links. Canonical documents, unfiltered catalog views and sitemaps keep
   their existing representation identities. Freshness checks run before
-  representation lookup; a hit reuses the bytes and their SHA-256 ETag
-  without reconstructing the page model. Arbitrary search filters and error
-  responses are not admitted. Cache budgets and upstream limits are unchanged.
+  representation lookup; a hit reuses the bytes and, for HTML and XML,
+  their SHA-256 ETag without reconstructing the page model. The same bounded
+  Worker cache retains successful JSON API bytes by admitted feed generation,
+  catalog revision, source revision/path/blob or D064 manifest digest, and
+  the effective freshness state. JSON responses remain `no-store`, have no
+  ETag, and derive their response headers from the current service reply.
+  The D064 API requests the authenticated document root only on a representation
+  miss and encodes the envelope in the Worker. Canonical document envelopes use
+  the snapshot revalidated by the RootActor after source retrieval. Arbitrary
+  search filters and error responses are not admitted. HTML, XML and JSON share
+  the existing entry and byte budgets; upstream limits are unchanged.
 - **Demand-driven refresh** returns fresh data immediately. An admissible
   stale entry is returned without waiting for the refresh Future; the RootActor
   starts or joins the existing single refresh for that key. Home and news may

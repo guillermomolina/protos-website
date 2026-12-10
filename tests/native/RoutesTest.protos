@@ -1832,6 +1832,485 @@ tests: [
 
         Assertions.require(worker.pages.size() == count)
     }),
+    Test("JSON representations share storage without HTTP validators", () => {
+        worker: Routes.makeWorker(null)
+        worker.pages.maxEntries = 2
+
+        calls: 0
+
+        produce: () => {
+            calls = calls + 1
+            Support.utf8("{}")
+        }
+
+        html: Routes.cachedRepresentation(worker,
+            requestFor("/"), "html:test", "test",
+            Http.contentTypes["html"], () => {
+                Support.utf8("HTML")
+            })
+
+        Assertions.require(html.status == 200)
+        Assertions.require(Http.headerValue(html.headers, "ETag") != null)
+
+        first: Routes.cachedApiResponse(
+            worker, "json:test", "MISS", "fresh", produce
+        )
+
+        Assertions.require(first.status == 200)
+        Assertions.require(calls == 1)
+        Assertions.require(worker.pages.size() == 2)
+
+        Assertions.require(
+            Http.headerValue(first.headers, "Cache-Control") == "no-store"
+        )
+        Assertions.require(Http.headerValue(first.headers, "ETag") == null)
+        Assertions.require(
+            Http.headerValue(first.headers, "X-Protos-Cache") == "MISS"
+        )
+
+        entry: worker.pages.lookup("json:test", 0).entry
+        Assertions.require(entry.payload.tag == null)
+        Assertions.require(entry.cost == first.body.size())
+
+        second: Routes.cachedApiResponse(
+            worker, "json:test", "HIT", "fresh", produce
+        )
+
+        Assertions.require(second.status == 200)
+        Assertions.require(calls == 1)
+        Assertions.require(
+            Http.headerValue(second.headers, "X-Protos-Cache") == "HIT"
+        )
+        Assertions.require(
+            Text.decodeExact(second.body) == Text.decodeExact(first.body)
+        )
+
+        stale: Routes.cachedApiResponse(
+            worker, "json:stale", "STALE", "stale", produce
+        )
+
+        Assertions.require(stale.status == 200)
+        Assertions.require(calls == 2)
+        Assertions.require(worker.pages.size() == 2)
+
+        // JSON and HTML compete for the same existing LRU budget.
+        Assertions.require(worker.pages.lookup("html:test", 0).entry == null)
+        Assertions.require(
+            worker.pages.lookup("json:test", 0).entry != null
+        )
+
+        // Oversized representations are served but never retained.
+        worker.pages.maxBytes = 1
+
+        oversized: Routes.cachedApiResponse(
+            worker, "json:oversized", "MISS", null, produce
+        )
+
+        Assertions.require(oversized.status == 200)
+        Assertions.require(calls == 3)
+        Assertions.require(
+            worker.pages.lookup("json:oversized", 0).entry == null
+        )
+    }),
+    Test("all JSON APIs reuse admitted representations and current headers", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+        catalog: admitted.catalog
+
+        descriptor: Documents.select(
+            catalog, "spec/PROTOS_LANGUAGE_SPEC.md"
+        )
+        Assertions.require(descriptor.error == null)
+
+        sourceKey: Documents.cacheKey(descriptor)
+
+        normalized: Documents.normalize(
+            descriptor, 200, Support.utf8(F.source)
+        )
+        Assertions.require(normalized.ok)
+        document: normalized.document
+
+        publication: F.d064()
+        root: Json.parseBytes(publication.document, 2097152)
+        model: D064.model(publication.lock, root)
+
+        payloads: Map()
+
+        for(pair in liveRoutes) {
+            key: pair[0]
+            payloads[key] = service.metadata.lookup(key, 0).entry.payload
+        }
+
+        payloads["catalog"] = {
+            snapshot: snapshot
+            catalog: catalog
+        }
+
+        payloads[sourceKey] = document
+
+        payloads["d064"] = {
+            lock: publication.lock
+            model: model
+            root: root
+        }
+
+        service.load = (key, generation) => {
+            {
+                ok: true
+                identity: key
+                payload: payloads[key]
+                cost: 1
+            }
+        }
+
+        for(key in Array("catalog", sourceKey, "d064")) {
+            cache: service.cacheFor(key)
+            generation: cache.nextGeneration(key)
+            Assertions.require(service.runRefresh(key, generation).ok)
+        }
+
+        worker: Routes.makeWorker(null)
+
+        publicationDocuments: 0
+        changePublicationState: false
+        displaceCatalog: false
+
+        worker.call = (operation, ...arguments) => {
+            if(operation == "asset") { ^service.asset(arguments[0]) }
+            if(operation == "site") { ^service.site() }
+
+            if(operation == "catalog") {
+                ^service.catalog(arguments[0], arguments[1])
+            }
+
+            if(operation == "development") {
+                ^service.development()
+            }
+
+            if(operation == "document") {
+                result: service.document(arguments[0], arguments[1])
+
+                if(displaceCatalog) {
+                    // Simulate another Worker turn changing the
+                    // local catalog while the request was suspended.
+                    worker.catalog = null
+                    worker.snapshot = null
+                    worker.catalogState = null
+                }
+
+                ^result
+            }
+
+            if(operation == "publishedApi") {
+                if(arguments[1]) {
+                    publicationDocuments = publicationDocuments + 1
+
+                    if(changePublicationState) {
+                        changePublicationState = false
+                        service.metadata.invalidate("d064")
+                    }
+                }
+
+                ^service.publishedApi(arguments[0], arguments[1])
+            }
+
+            if(operation == "announcements") {
+                ^service.announcements()
+            }
+
+            service.simple(operation)
+        }
+
+        dispatch: Routes.makeDispatcher(worker)
+
+        documentPath: "/api/live/docs/document?family=spec&path=PROTOS_LANGUAGE_SPEC.md"
+        publicationPath: "/api/live/docs/d064"
+
+        expectedFor: (state) => {
+            Array(
+                Array("/api/live/release",
+                    Releases.envelope(state, payloads["release"])),
+                Array("/api/live/news",
+                    Announcements.envelope(state, payloads["news"])),
+                Array("/api/live/issues",
+                    ProjectStatus.envelope("issues", state, payloads["issues"])),
+                Array("/api/live/actions",
+                    ProjectStatus.envelope("actions", state, payloads["actions"])),
+                Array("/api/live/docs/catalog",
+                    Catalog.catalogEnvelope(state, snapshot, catalog)),
+                Array("/api/live/docs/development",
+                    Catalog.developmentEnvelope(state, snapshot)),
+                Array(documentPath,
+                    Documents.documentEnvelope(state, snapshot, document)),
+                Array(publicationPath,
+                    D064.envelope(state, publication.lock, root))
+            )
+        }
+
+        for(state in Array("fresh", "stale")) {
+            if(state == "stale") {
+                for(key in Array(
+                    "release", "news", "issues", "actions",
+                    "catalog", sourceKey, "d064"
+                )) {
+                    service.cacheFor(key).invalidate(key)
+                }
+            }
+
+            for(pair in expectedFor(state)) {
+                route: pair[0]
+                expectedBytes: pair[1]
+
+                count: worker.pages.size()
+
+                displaceCatalog = route == documentPath
+
+                first: dispatch(requestFor(route))
+                Assertions.require(first.status == 200)
+
+                Assertions.require(
+                    Text.decodeExact(first.body) ==
+                        Text.decodeExact(expectedBytes)
+                )
+
+                Assertions.require(worker.pages.size() == count + 1)
+                Assertions.require(
+                    Http.headerValue(first.headers, "Cache-Control") == "no-store"
+                )
+                Assertions.require(
+                    Http.headerValue(first.headers, "ETag") == null
+                )
+
+                conditional: requestFor(route)
+                conditional.headers = Array(
+                    Http.header("If-None-Match", "*")
+                )
+
+                counter: worker.pages.useCounter
+                second: dispatch(conditional)
+
+                Assertions.require(second.status == 200)
+                Assertions.require(
+                    worker.pages.useCounter == counter + 1
+                )
+                Assertions.require(worker.pages.size() == count + 1)
+
+                Assertions.require(
+                    Text.decodeExact(second.body) ==
+                        Text.decodeExact(expectedBytes)
+                )
+
+                Assertions.require(
+                    Http.headerValue(second.headers, "ETag") == null
+                )
+
+                label: if(state == "fresh") { "HIT" } else { "STALE" }
+
+                if(route == publicationPath) {
+                    Assertions.require(
+                        Http.headerValue(second.headers, "X-Protos-Cache") ==
+                            ("INDEX=" + label + ";DOCUMENT=" + label)
+                    )
+                } else {
+                    if(route != "/api/live/docs/catalog") {
+                        Assertions.require(
+                            Http.headerValue(second.headers, "X-Protos-Cache") ==
+                                label
+                        )
+                    }
+                }
+
+                if(route == "/api/live/release" ||
+                    route == "/api/live/news") {
+                    Assertions.require(
+                        Http.headerValue(second.headers, "X-Protos-Content-State") ==
+                            state
+                    )
+                }
+
+                displaceCatalog = false
+            }
+        }
+
+        Assertions.require(worker.pages.size() == 16)
+        Assertions.require(publicationDocuments == 2)
+        Assertions.require(control.observed == 0)
+        Assertions.require(control.scheduled == 7)
+
+        // Complete all pending refreshes.
+        for(key in Array(
+            "release", "news", "issues", "actions",
+            "catalog", sourceKey, "d064"
+        )) {
+            work: service.inFlight.current(key)
+            Assertions.require(work != null)
+            Assertions.require(work.future.value().ok)
+        }
+
+        Assertions.require(service.inFlight.size() == 0)
+
+        // Feed generations change; immutable revision and digest
+        // identities may reuse their earlier fresh representations.
+        for(pair in expectedFor("fresh")) {
+            response: dispatch(requestFor(pair[0]))
+            Assertions.require(response.status == 200)
+            Assertions.require(
+                Text.decodeExact(response.body) ==
+                    Text.decodeExact(pair[1])
+            )
+        }
+
+        Assertions.require(worker.pages.size() == 20)
+        Assertions.require(publicationDocuments == 2)
+
+        // The publication state can change between the metadata
+        // observation and the document request.
+        digest: publication.lock.d064ManifestDigest
+        freshKey: Routes.jsonKey(Array("d064", digest, "fresh"))
+        staleKey: Routes.jsonKey(Array("d064", digest, "stale"))
+
+        worker.pages.remove(freshKey)
+        worker.pages.remove(staleKey)
+
+        changePublicationState = true
+
+        response: dispatch(requestFor(publicationPath))
+        Assertions.require(response.status == 200)
+        Assertions.require(
+            Json.stringField(
+                Json.parseBytes(response.body, 2097152), "state"
+            ) == "stale"
+        )
+
+        Assertions.require(
+            worker.pages.lookup(freshKey, 0).entry == null
+        )
+        Assertions.require(
+            worker.pages.lookup(staleKey, 0).entry != null
+        )
+        Assertions.require(publicationDocuments == 3)
+
+        work: service.inFlight.current("d064")
+        Assertions.require(work.future.value().ok)
+
+        // Cold D064 acquisition must retain the original MISS label,
+        // even though obtaining its document is a subsequent HIT.
+        service.metadata.remove("d064")
+
+        response = dispatch(requestFor(publicationPath))
+
+        Assertions.require(response.status == 200)
+        Assertions.require(
+            Http.headerValue(response.headers, "X-Protos-Cache") ==
+                "INDEX=MISS;DOCUMENT=MISS"
+        )
+        Assertions.require(publicationDocuments == 4)
+
+        // Cache admission never bypasses current availability.
+        for(key in Array(
+            "release", "news", "issues", "actions",
+            "catalog", sourceKey, "d064"
+        )) {
+            service.cacheFor(key).remove(key)
+            service.backoff.set(key, 0, 1000000000)
+        }
+
+        count: worker.pages.size()
+        counter: worker.pages.useCounter
+
+        for(pair in expectedFor("fresh")) {
+            response = dispatch(requestFor(pair[0]))
+            Assertions.require(response.status == 503)
+
+            Assertions.require(
+                Json.stringField(
+                    Json.parseBytes(response.body, 2097152), "state"
+                ) == "unavailable"
+            )
+
+            Assertions.require(
+                Http.headerValue(response.headers, "Cache-Control") ==
+                    "no-store"
+            )
+        }
+
+        Assertions.require(worker.pages.size() == count)
+        Assertions.require(worker.pages.useCounter == counter)
+        Assertions.require(publicationDocuments == 4)
+    }),
+    Test("document retrieval revalidates catalog after suspension", () => {
+        service: fixtureService()
+        control: controlledRefresh(service)
+
+        instant: 0
+        service.now = () => { instant }
+
+        snapshot: Catalog.normalizeCommit(
+            Json.parseBytes(F.commit, 1048576)
+        )
+
+        admitted: Catalog.admitTree(snapshot, F.tree)
+        Assertions.require(admitted.ok)
+
+        catalog: admitted.catalog
+
+        descriptor: Documents.select(
+            catalog, "spec/PROTOS_LANGUAGE_SPEC.md"
+        )
+
+        normalized: Documents.normalize(
+            descriptor, 200, Support.utf8(F.source)
+        )
+
+        Assertions.require(normalized.ok)
+
+        sourceKey: Documents.cacheKey(descriptor)
+
+        generation: service.metadata.nextGeneration("catalog")
+
+        service.metadata.insert(
+            "catalog", generation, snapshot.revision,
+            {
+                snapshot: snapshot
+                catalog: catalog
+            },
+            1, 0, 10, 20
+        )
+
+        service.load = (key, generation) => {
+            Assertions.require(key == sourceKey)
+
+            // The source is admitted only after the catalog expires.
+            instant = 20
+
+            {
+                ok: true
+                identity: descriptor.blobSha
+                payload: normalized.document
+                cost: 15
+            }
+        }
+
+        result: service.document(snapshot.revision, descriptor.path)
+
+        Assertions.require(result.status == "unavailable")
+        Assertions.require(result.reason == "catalog")
+        Assertions.require(control.scheduled == 1)
+        Assertions.require(control.observed == 1)
+
+        Assertions.require(
+            service.metadata.lookup("catalog", instant).entry == null
+        )
+        Assertions.require(service.inFlight.size() == 0)
+        Assertions.require(service.pendingDescriptors.size() == 0)
+    }),
     Test("cached representation reuses bytes and validator", () => {
         worker: Routes.makeWorker(null)
         calls: 0

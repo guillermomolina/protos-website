@@ -583,11 +583,25 @@ make: (capabilities, handlerRef, output) => {
             if(document.revision != revision || document.path != path || document.blobSha != descriptor.blobSha) {
                 ^unavailable("identity")
             }
+            admitted: this.metadata.lookup("catalog", this.now())
+            if(admitted.entry == null) { ^unavailable("catalog") }
+
+            snapshot: admitted.entry.payload.snapshot
+
+            if(snapshot.revision != revision) {
+                ^{
+                    status: "generation-changed"
+                    revision: snapshot.revision
+                }
+            }
+
             {
                 status: "ok"
                 state: result.state
                 label: result.label
                 document: document
+                snapshot: snapshot
+                catalogState: admitted.state
             }
         }
 
@@ -619,7 +633,7 @@ make: (capabilities, handlerRef, output) => {
             this.simple("actions", waitForMissing)
         }
 
-        publishedApi: (knownDigest, includeEnvelope) => {
+        publishedApi: (knownDigest, includeDocument) => {
             result: this.obtain("d064", null)
             if(result.status != "ok") { ^result }
             payload: result.payload
@@ -631,7 +645,7 @@ make: (capabilities, handlerRef, output) => {
                 lock: payload.lock
                 unchanged: same
                 model: if(same) { null } else { payload.model }
-                envelope: if(includeEnvelope) { D064.envelope(result.state, payload.lock, payload.root) } else { null }
+                root: if(includeDocument) { payload.root } else { null }
             }
         }
     }
