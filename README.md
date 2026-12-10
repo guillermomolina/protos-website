@@ -365,6 +365,19 @@ routes (`tests/fixtures/historical-routes.json`), robots/sitemaps, status
 semantics, HEAD/304 behavior, bounded concurrency and an optional
 slow-client/disconnect scenario whose behavior is recorded, not assumed.
 
+For acceptance through the configured Traefik ingress, add `--ingress`:
+
+```sh
+python3 scripts/smoke-production.py --base-url https://www2.protoslang.com --mode public --ingress --slow-client
+```
+
+Direct backend acceptance remains the default: alternate Host must preserve
+canonical and social metadata (200), and a malformed request target must return
+400. The Traefik ingress must reject an unmatched Host (404) and the tested
+normalized missing-document route (404). Both checks remain independent gates;
+all other acceptance checks are unchanged. The slow-client check establishes
+TLS for HTTPS endpoints before sending a partial HTTP request.
+
 ### Local acceptance evidence
 
 Historical evidence, recorded with the former private runner

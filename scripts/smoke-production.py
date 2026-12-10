@@ -11,6 +11,8 @@ Modes:
                   availability and controlled 503 behavior
 
 Optional:
+  --ingress       check through the configured Traefik ingress rather than
+                  directly against the backend
   --slow-client   bounded slow-client and disconnect scenario (records
                   behavior; HTTP Host is not assumed to evict slow clients)
   --concurrency N bounded concurrent request check (default 8)
@@ -22,7 +24,6 @@ import argparse
 import concurrent.futures
 import json
 import re
-import socket
 import sys
 import time
 from urllib.parse import urlsplit
@@ -122,12 +123,13 @@ class PageHead(HTMLParser):
 
 
 class Harness:
-    def __init__(self, base_url, mode):
+    def __init__(self, base_url, mode, ingress=False):
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise SystemExit("invalid --base-url")
         self.parts = parts
         self.mode = mode
+        self.ingress = ingress
         self.failures = 0
 
     def connection(self):
@@ -176,12 +178,15 @@ class Harness:
                 self.check(head_status == 200 and head_body == b"" and length.isdigit(),
                            "HEAD %s length, empty body" % path)
         status, headers, body = self.request("GET", "/", {"Host": "evil.example"})
-        page = PageHead(body)
-        self.check(
-            status == 200 and page.canonicals == [ORIGIN + "/"]
-            and page.valid_social(ORIGIN + "/"),
-            "canonical and social origin independent of Host"
-        )
+        if self.ingress:
+            self.check(status == 404, "ingress rejects unmatched Host")
+        else:
+            page = PageHead(body)
+            self.check(
+                status == 200 and page.canonicals == [ORIGIN + "/"]
+                and page.valid_social(ORIGIN + "/"),
+                "canonical and social origin independent of Host"
+            )
 
     # 3 static assets, ETag and 304
     def assets(self):
@@ -493,7 +498,7 @@ class Harness:
 
     # 10 status semantics
     def statuses(self):
-        cases = [("/definitely-missing/", 404), ("/docs/document/spec/%2e%2e/x.md", 400),
+        cases = [("/definitely-missing/", 404), ("/docs/document/spec/%2e%2e/x.md", 404 if self.ingress else 400),
                  ("/docs/live/?family=spec&family=guide", 400), ("/docs/live/?branch=dev", 400),
                  ("/docs/document/spec%2FX.md", 400)]
         for path, expected in cases:
@@ -510,15 +515,18 @@ class Harness:
 
     # Slow client / disconnect (recorded, not assumed to be evicted)
     def slow_client(self):
-        port = self.parts.port or 80
         started = time.monotonic()
-        sock = socket.create_connection((self.parts.hostname, port), timeout=30)
+        connection = self.connection()
         try:
-            sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
-            time.sleep(5)
-            sock.close()
-        except OSError as error:
-            print("INFO slow client closed by server: %s" % error)
+            connection.connect()
+            try:
+                request = "GET / HTTP/1.1\r\nHost: %s\r\n" % self.parts.netloc
+                connection.sock.sendall(request.encode("ascii"))
+                time.sleep(5)
+            except OSError as error:
+                print("INFO slow client closed by server: %s" % error)
+        finally:
+            connection.close()
         status, _, _ = self.request("GET", "/healthz")
         print("INFO slow-client elapsed=%.1fs" % (time.monotonic() - started))
         self.check(status == 200, "service healthy after slow-client disconnect")
@@ -530,11 +538,12 @@ def main(argv):
     parser.add_argument("--mode", choices=("public", "fixture"), required=True)
     parser.add_argument("--historical", default="tests/fixtures/historical-routes.json")
     parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--ingress", action="store_true")
     parser.add_argument("--slow-client", action="store_true")
     args = parser.parse_args(argv)
     if args.concurrency < 1 or args.concurrency > 32:
         raise SystemExit("--concurrency must be within 1..32")
-    harness = Harness(args.base_url.rstrip("/"), args.mode)
+    harness = Harness(args.base_url.rstrip("/"), args.mode, ingress=args.ingress)
     harness.readiness()
     harness.pages()
     harness.assets()
